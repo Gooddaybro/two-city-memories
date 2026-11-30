@@ -1,0 +1,136 @@
+.album-cover {
+  --ink: #243f39;
+  --paper: #f6f0df;
+  --copper: #ab5737;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+.album-cover:not([open]) { display: none; }
+.album-cover::backdrop { background: transparent; }
+html:has(.album-cover[open]) { overflow: hidden; }
+.cover-sheet {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: max(24px, env(safe-area-inset-top)) clamp(22px, 7vw, 115px) max(32px, env(safe-area-inset-bottom));
+  background:
+    radial-gradient(ellipse at 78% 61%, #c3a27638, transparent 43%),
+    repeating-linear-gradient(92deg, #71553606 0 1px, transparent 1px 4px),
+    var(--paper);
+}
+.cover-imprint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .65rem 0 1.1rem;
+  border-bottom: 1px solid #233e3845;
+  font-size: .81rem;
+  letter-spacing: .08em;
+}
+.cover-imprint time { font-family: "JetBrains Mono", monospace; }
+.cover-names { display: inline-flex; gap: .7rem; align-items: center; font-weight: 700; }
+.cover-names i { position: relative; display: inline-block; width: 18px; height: 16px; border: 1.5px solid var(--ink); transform: rotate(-6deg); box-shadow: 3px 3px 0 -1px var(--paper), 3px 3px 0 var(--ink); }
+.cover-names i::before { content: ""; position: absolute; inset: 0 auto 0 3px; border-left: 1px solid var(--ink); }
+.cover-layout {
+  flex: 1;
+  align-content: center;
+  display: grid;
+  grid-template-columns: minmax(245px,.84fr) minmax(260px,1.16fr);
+  grid-template-rows: auto auto;
+  column-gap: 4%;
+  width: min(100%, 1120px);
+  margin: auto;
+  padding: clamp(2rem, 7vh, 6rem) 0;
+}
+.cover-heading { align-self: end; grid-area: 1 / 1; }
+.cover-route { display: flex; align-items: center; gap: 12px; font-size: .89rem; letter-spacing: .15em; }
+.cover-route i {
+  position: relative;
+  width: clamp(54px, 7vw, 96px);
+  height: 1px;
+  background: repeating-linear-gradient(90deg, #94755e 0 3px, transparent 3px 7px);
+}
+.cover-route i::before, .cover-route i::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--copper);
+  box-shadow: 0 0 0 3px #bf80542c;
+  animation: cover-meet-left 2.6s ease-in-out both;
+}
+.cover-route i::after { animation-name: cover-meet-right; }
+@keyframes cover-meet-left { from { left: 0; } to { left: calc(50% - 3px); } }
+@keyframes cover-meet-right { from { left: calc(100% - 7px); } to { left: calc(50% - 3px); } }
+.cover-heading h1 {
+  color: var(--ink);
+  font-family: "Noto Serif SC", "Songti SC", SimSun, serif;
+  font-size: clamp(4.7rem, 7.8vw, 7.25rem);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -.045em;
+  margin: 1.4rem 0 0 -.065em;
+}
+.cover-heading h1 span { display: block; }
+.cover-actions { grid-area: 2 / 1; align-self: start; display: flex; align-items: center; gap: 1.35rem; margin-top: clamp(1.8rem, 5.2vh, 3.1rem); }
+.cover-actions button { min-height: 46px; cursor: pointer; font: inherit; font-size: .94rem; }
+#enterWithMusic { border: 1px solid var(--ink); border-radius: 5px; padding: .78rem 1.5rem; color: #fff9e9; background: var(--ink); }
+#enterWithMusic span { color: #edc791; margin-right: .4rem; }
+#enterWithMusic:hover { background: #33534b; }
+#enterSilently { border: 0; color: #4b5d52; background: transparent; text-decoration: underline; text-underline-offset: .32em; text-decoration-color: #798879; padding: .6rem .15rem; }
+.cover-actions button:focus-visible { outline: 2px solid var(--copper); outline-offset: 4px; }
+.cover-photos { grid-area: 1 / 2 / 3 / 3; align-self: center; position: relative; width: 100%; max-width: 570px; aspect-ratio: 1.19; isolation: isolate; }
+.cover-photo {
+  --tilt: -6deg;
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  border: 1px solid #b5a48670;
+  padding: 2% 2% 0;
+  background: #fffcf0;
+  box-shadow: 1px 2px 4px #4d3d2521, 5px 13px 25px #55492d30;
+  transform: rotate(var(--tilt));
+  animation: cover-place .95s cubic-bezier(.2,.72,.18,1) both;
+}
+.cover-photo-main { left: 6%; top: 1%; width: 66%; }
+.cover-photo-small { --tilt: 8deg; width: 41%; right: 2%; bottom: 0; animation-delay: .16s; }
+.cover-photo img { width: 100%; height: auto; display: block; object-fit: cover; aspect-ratio: 1.01; object-position: center 47%; }
+.cover-photo-small img { aspect-ratio: .89; object-position: 50% 44%; }
+.cover-photo figcaption { padding: .65em .15em .8em; color: #485449; font-family: "Noto Serif SC",SimSun,serif; font-size: clamp(.77rem,1.2vw,.98rem); letter-spacing: .08em; }
+@keyframes cover-place { from { opacity: 0; transform: translateY(18px) rotate(0); } to { opacity: 1; transform: rotate(var(--tilt)); } }
+.album-cover.is-leaving { pointer-events: none; animation: cover-exit .4s ease-in forwards; }
+@keyframes cover-exit { to { opacity: 0; transform: translateY(-14px); } }
+@media (max-width: 680px) {
+  .cover-sheet { padding-inline: clamp(20px,7vw,45px); }
+  .cover-imprint { padding-top: 0; padding-bottom: .8rem; }
+  .cover-layout { grid-template: auto auto auto / minmax(0, 1fr); justify-items: center; padding: clamp(18px,4vh,35px) 0 0; row-gap: clamp(16px,2.8vh,25px); }
+  .cover-heading { grid-area: 1 / 1; text-align: center; }
+  .cover-route { justify-content: center; font-size: .82rem; }
+  .cover-heading h1 { font-size: clamp(2.75rem,10.7vw,4.6rem); margin: .55rem 0 0; line-height: 1.22; }
+  .cover-heading h1 span { display: inline; }
+  .cover-photos { grid-area: 2 / 1; width: min(91%, 370px, 49vh); }
+  .cover-actions { grid-area: 3 / 1; margin-top: .25rem; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .album-cover, .album-cover *, .album-cover *::before, .album-cover *::after { animation: none !important; }
+  .cover-route i::after { left: calc(100% - 7px); }
+}

@@ -47,8 +47,40 @@
   </script>
 
   <link rel="stylesheet" href="./assets/css/main.css">
+  <link rel="stylesheet" href="./assets/css/entrance.css">
 </head>
 <body data-theme="dark" class="min-h-screen flex flex-col selection:bg-amber-400 selection:text-black">
+
+  <dialog id="albumCover" class="album-cover" aria-labelledby="coverTitle">
+    <div class="cover-sheet">
+      <div class="cover-imprint">
+        <span class="cover-names"><i aria-hidden="true"></i>小狗 &amp; 小猪</span>
+        <span>始于 <time datetime="2026-08-08">2026.08.08</time></span>
+      </div>
+      <div class="cover-layout">
+        <div class="cover-heading">
+          <div class="cover-route" aria-label="北京与连云港">
+            <span>北京</span><i aria-hidden="true"></i><span>连云港</span>
+          </div>
+          <h1 id="coverTitle">双城<span>纪念册</span></h1>
+        </div>
+        <div class="cover-photos">
+          <figure class="cover-photo cover-photo-main">
+            <img src="./images/01_jinan_baotuquan.webp" alt="在济南趵突泉的合影" width="768" height="1024">
+            <figcaption>济南 · 趵突泉</figcaption>
+          </figure>
+          <figure class="cover-photo cover-photo-small">
+            <img src="./images/02_lianyungang_sea.webp" alt="连云港海边的留影" width="767" height="1024">
+            <figcaption>连云港 · 海边</figcaption>
+          </figure>
+        </div>
+        <div class="cover-actions">
+          <button type="button" id="enterWithMusic" autofocus><span aria-hidden="true">♫</span> 进入纪念册</button>
+          <button type="button" id="enterSilently">静音进入</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Subtle Ambient Film Noise Layer -->
   <div class="film-grain"></div>
