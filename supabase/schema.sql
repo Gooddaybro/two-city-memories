@@ -79,3 +79,25 @@ insert into public.wishes_sync (id, text, done, pinned, author, created_at, tags
 values
   ('w0', '希望有一天能不在异地 并且我们越来越好', false, true, 'both', '2026-08-08', '["核心心愿","未来"]'::jsonb)
 on conflict (id) do nothing;
+
+-- =====================================================================
+-- 6. 第四阶段：双城小邮差 AI 助手私密对话与每日额度统计表
+-- =====================================================================
+create table if not exists public.ai_chat_messages (
+  id text primary key,
+  partner_id text not null check (partner_id in ('beijing', 'lyg')),
+  role text not null check (role in ('user', 'assistant')),
+  content text not null,
+  actions jsonb not null default '[]'::jsonb,
+  model text not null default '',
+  prompt_tokens integer not null default 0,
+  completion_tokens integer not null default 0,
+  archived boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_ai_chat_partner_time
+  on public.ai_chat_messages (partner_id, created_at desc);
+
+alter table public.ai_chat_messages enable row level security;
+grant all on table public.ai_chat_messages to service_role;
