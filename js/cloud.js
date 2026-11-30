@@ -1,8 +1,10 @@
 import { CLOUD_CONFIG } from '../data/cloud-config.js';
 import { validateClaimPasscode } from './utils/stage3-logic.js';
+import { createSseParser, deriveAgentBaseUrl } from './utils/stage4-agent-logic.js';
 
 const IDENTITY_KEY = 'two_city_identity_v1';
 const CUSTOM_API_KEY = 'two_city_cloud_api_override_v1';
+const CUSTOM_AGENT_API_KEY = 'two_city_agent_api_override_v1';
 
 export class CloudBridge {
   constructor(store) {
@@ -26,6 +28,23 @@ export class CloudBridge {
 
   isCloudConfigured() {
     return Boolean(this.getApiBaseUrl());
+  }
+
+  getAgentBaseUrl() {
+    let override = '';
+    try {
+      override = window.localStorage.getItem(CUSTOM_AGENT_API_KEY) || '';
+    } catch {
+      override = '';
+    }
+    return deriveAgentBaseUrl({
+      apiBaseUrl: this.getApiBaseUrl(),
+      agentBaseUrl: override || CLOUD_CONFIG.agentBaseUrl || ''
+    });
+  }
+
+  isAgentConfigured() {
+    return Boolean(this.getAgentBaseUrl());
   }
 
   getIdentity() {
@@ -206,5 +225,90 @@ export class CloudBridge {
   async pushLetterReceipt(payload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
     return this.#request('/letters/receipt', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async #agentRequest(path, options = {}) {
+    const base = this.getAgentBaseUrl();
+    if (!base) throw new Error('AI 助手服务地址未配置');
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    if (this.identity?.token) {
+      headers.Authorization = `Bearer ${this.identity.token}`;
+    }
+    const resp = await fetch(`${base}${path}`, { ...options, headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data?.error || `小邮差请求失败 (${resp.status})`);
+      err.status = resp.status;
+      err.code = data?.code || '';
+      err.quota = data?.quota || null;
+      throw err;
+    }
+    return data;
+  }
+
+  async fetchAgentHealth() {
+    return this.#agentRequest('/health', { method: 'GET' });
+  }
+
+  async fetchAgentHistory() {
+    if (!this.isAgentConfigured() || !this.identity?.token) {
+      return { ok: false, messages: [], quota: null };
+    }
+    return this.#agentRequest('/history', { method: 'GET' });
+  }
+
+  async clearAgentHistory() {
+    if (!this.isAgentConfigured() || !this.identity?.token) return { ok: false };
+    return this.#agentRequest('/history', { method: 'DELETE' });
+  }
+
+  async updateAgentActionStatus(payload) {
+    if (!this.isAgentConfigured() || !this.identity?.token) return { ok: false };
+    return this.#agentRequest('/history/action-status', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async streamAgentChat({ message, clientContext, onEvent, signal } = {}) {
+    const base = this.getAgentBaseUrl();
+    if (!base) throw new Error('AI 助手服务地址未配置');
+    if (!this.identity?.token) {
+      throw new Error('请先认领「小狗」或「小猪」身份后再和双城小邮差对话');
+    }
+
+    const resp = await fetch(`${base}/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.identity.token}`
+      },
+      body: JSON.stringify({ message, clientContext }),
+      signal
+    });
+
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      const err = new Error(data?.error || `小邮差暂时不可用 (${resp.status})`);
+      err.status = resp.status;
+      err.code = data?.code || '';
+      err.quota = data?.quota || null;
+      throw err;
+    }
+
+    if (!resp.body) {
+      throw new Error('当前浏览器不支持流式响应');
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = createSseParser((evt) => onEvent?.(evt));
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      parser.feed(decoder.decode(value, { stream: true }));
+    }
+    parser.flush();
   }
 }
