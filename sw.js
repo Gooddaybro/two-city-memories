@@ -1,4 +1,4 @@
-const CACHE_NAME = 'two-city-memories-v2-stage3-cloud-r3';
+const CACHE_NAME = 'two-city-memories-v2-stage4-agent-r1';
 
 const CORE_ASSETS = [
   './',
@@ -17,6 +17,7 @@ const CORE_ASSETS = [
   './js/app.js',
   './js/utils/stage2-logic.js',
   './js/utils/stage3-logic.js',
+  './js/utils/stage4-agent-logic.js',
   './js/modules/ui.js',
   './js/modules/counters.js',
   './js/modules/weather.js',
@@ -24,6 +25,7 @@ const CORE_ASSETS = [
   './js/modules/couple.js',
   './js/modules/signals.js',
   './js/modules/capsules.js',
+  './js/modules/assistant.js',
   './js/modules/tickets.js',
   './js/modules/gallery.js',
   './js/modules/wishlist.js',

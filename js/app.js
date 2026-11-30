@@ -17,6 +17,7 @@ import { initWishlistModule } from './modules/wishlist.js';
 import { initLettersModule } from './modules/letters.js';
 import { initSignalsModule } from './modules/signals.js';
 import { initCapsulesModule } from './modules/capsules.js';
+import { initAssistantModule } from './modules/assistant.js';
 import { initVinylModule } from './modules/vinyl.js';
 import { initScrollReveal } from './modules/effects.js';
 
@@ -85,6 +86,9 @@ function bootstrap() {
     requireIdentity: signals.requireIdentity,
     onOpenReceipt: (target) => capsules.openReceiptModal(target)
   });
+  const assistant = initAssistantModule(store, cloud, {
+    requireIdentity: signals.requireIdentity
+  });
 
   syncHeaderAndFooter(store.getState());
 
@@ -111,6 +115,7 @@ function bootstrap() {
     tickets.closeModal();
     gallery.closeLightbox();
     letters.closeDrawer();
+    assistant.closeDrawer();
   });
 
   // Auto-sync from Supabase cloud on load & when returning to the browser tab

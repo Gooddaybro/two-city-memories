@@ -580,6 +580,21 @@
     </div>
   </footer>
 
+  <!-- FLOATING AI ASSISTANT LAUNCHER (双城小邮差) -->
+  <div id="assistantWidget" class="fixed bottom-[8.5rem] md:bottom-[5.25rem] right-4 z-[62] flex flex-col items-end">
+    <button
+      id="assistantToggleBtn"
+      type="button"
+      title="打开双城小邮差 AI 助手"
+      aria-label="打开双城小邮差 AI 助手"
+      class="assistant-fab touch-target flex items-center gap-2 px-3.5 py-2.5 rounded-full text-xs font-mono shadow-xl transition hover:scale-105 focus:outline-none"
+    >
+      <span class="text-base leading-none">✉️</span>
+      <span class="hidden sm:inline font-bold tracking-wide">小邮差</span>
+      <span class="assistant-fab-dot" aria-hidden="true"></span>
+    </button>
+  </div>
+
   <!-- MINI SPINNING VINYL RECORD PLAYER (Muted by default) -->
   <div id="vinylWidget" class="fixed bottom-20 md:bottom-6 right-4 z-[60] flex flex-col items-end gap-2">
     <div id="vinylPanel" class="hidden glass-card rounded-2xl p-4 w-64 space-y-3" style="background: var(--modal-bg);">
@@ -992,6 +1007,122 @@
         <button id="saveReceiptBtn" type="button" class="touch-target px-5 py-2 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold">盖章送达</button>
       </div>
     </div>
+  </div>
+
+  <!-- TWO-CITY POSTMAN AI ASSISTANT DRAWER -->
+  <div id="assistantDrawer" class="fixed inset-0 z-[115] hidden bg-black/55 backdrop-blur-sm flex items-end md:items-end justify-center md:justify-end p-0 md:p-5">
+    <div id="assistantBackdrop" class="absolute inset-0"></div>
+    <section
+      aria-label="双城小邮差 AI 助手"
+      class="assistant-drawer glass-card relative z-10 w-full md:w-[430px] h-[86vh] md:h-[min(660px,82vh)] rounded-t-3xl md:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+      style="background: var(--modal-bg);"
+    >
+      <!-- Drawer Header -->
+      <header class="px-4 py-3.5 border-b border-[var(--border-subtle)] flex items-start justify-between gap-3 shrink-0">
+        <div class="min-w-0 space-y-1.5">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-base leading-none">✉️</span>
+            <h3 class="font-serif text-base font-bold text-[var(--text-primary)] tracking-wide">双城小邮差</h3>
+            <span id="assistantIdentityPill" class="px-2 py-0.5 rounded-full text-[10px] font-mono border border-[var(--border-subtle)] text-[var(--text-muted)]">
+              私密空间
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <span id="assistantModelBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/5 border border-[var(--border-subtle)] text-[var(--accent-gold)]">
+              deepseek-chat
+            </span>
+            <span id="assistantQuotaBadge" class="assistant-quota-pill px-2 py-0.5 rounded-full text-[10px] font-mono">
+              认领后查看今日额度
+            </span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1 shrink-0">
+          <button
+            id="assistantClearBtn"
+            type="button"
+            title="开启新对话"
+            class="touch-target px-2.5 py-1.5 rounded-xl text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--accent-gold)] hover:bg-white/5 transition hidden"
+          >
+            新对话
+          </button>
+          <button
+            id="assistantCloseBtn"
+            type="button"
+            aria-label="关闭小邮差"
+            class="touch-target px-2.5 py-1.5 rounded-xl text-sm font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/5 transition"
+          >
+            ✕
+          </button>
+        </div>
+      </header>
+
+      <!-- Unclaimed Gate -->
+      <div id="assistantAuthGate" class="flex-1 hidden flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <div class="w-14 h-14 rounded-2xl border border-[var(--border-color)] bg-amber-500/10 flex items-center justify-center text-2xl">
+          ✉️
+        </div>
+        <div class="space-y-2 max-w-xs">
+          <h4 class="font-serif text-base font-bold text-[var(--text-primary)]">小狗 & 小猪的专属双城小邮差</h4>
+          <p class="text-xs text-[var(--text-secondary)] leading-relaxed">
+            支持各自私密对话、规划下次见面、检索双城记忆，以及用可编辑卡片帮你记心愿、换心情、发悄悄话或封存时光胶囊。
+          </p>
+        </div>
+        <button
+          id="assistantClaimBtn"
+          type="button"
+          class="touch-target px-5 py-2.5 rounded-full text-xs font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 transition"
+        >
+          🔑 认领小狗 / 小猪身份开始对话
+        </button>
+      </div>
+
+      <!-- Chat Body (Visible when claimed) -->
+      <div id="assistantChatBody" class="flex-1 min-h-0 flex flex-col">
+        <!-- Messages List -->
+        <div id="assistantMessages" class="flex-1 overflow-y-auto px-4 py-4 space-y-3.5 scroll-smooth">
+          <!-- Rendered by assistant.js -->
+        </div>
+
+        <!-- Live Tool / Streaming Status Strip -->
+        <div id="assistantStatusStrip" class="hidden px-4 py-1.5 text-[11px] font-mono text-[var(--accent-gold)] border-t border-[var(--border-subtle)] bg-amber-500/5 flex items-center gap-2 shrink-0">
+          <span class="inline-block w-2 h-2 rounded-full bg-[var(--accent-gold)] animate-pulse"></span>
+          <span id="assistantStatusText">小邮差正在思考…</span>
+        </div>
+
+        <!-- Quick Prompts Strip -->
+        <div class="px-3 pt-2 pb-1.5 border-t border-[var(--border-subtle)] shrink-0">
+          <div id="assistantQuickPrompts" class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            <!-- Rendered by assistant.js -->
+          </div>
+        </div>
+
+        <!-- Composer -->
+        <form id="assistantForm" class="px-3 pb-3 pt-1.5 flex items-end gap-2 shrink-0">
+          <textarea
+            id="assistantInput"
+            rows="1"
+            maxlength="1500"
+            placeholder="告诉双城小邮差，比如：规划下次见面、记一条心愿、写一封时光胶囊…"
+            class="app-input flex-1 rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed resize-none max-h-28"
+          ></textarea>
+          <button
+            id="assistantSendBtn"
+            type="submit"
+            class="touch-target px-4 py-2.5 rounded-2xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 transition shrink-0"
+          >
+            发送
+          </button>
+          <button
+            id="assistantStopBtn"
+            type="button"
+            class="hidden touch-target px-3.5 py-2.5 rounded-2xl text-xs font-mono border border-rose-400/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition shrink-0"
+          >
+            停止
+          </button>
+        </form>
+      </div>
+    </section>
   </div>
 
   <script type="module" src="./js/app.js"></script>
