@@ -55,11 +55,15 @@ function createSynthEngine() {
   };
 
   return {
-    start(notes) {
+    async prepare() {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return false;
       if (!ctx) ctx = new AudioCtx();
-      if (ctx.state === 'suspended') ctx.resume();
+      if (ctx.state !== 'running') await ctx.resume();
+      return ctx.state === 'running';
+    },
+    start(notes) {
+      if (ctx?.state !== 'running') return false;
       this.stop();
       step = 0;
       playNote(notes[0]);
@@ -100,60 +104,71 @@ export function initVinylModule() {
   let trackIndex = 0;
   let isPlaying = false;
   let panelOpen = false;
-  let usingAudioFile = false;
+  let pending = false;
+  let requestId = 0;
+  let usingSynth = false;
 
   const updateUI = () => {
     const track = TRACKS[trackIndex];
     if (titleEl) titleEl.textContent = track.title;
     if (artistEl) artistEl.textContent = track.artist;
-    if (playBtn) playBtn.textContent = isPlaying ? '⏸ 暂停' : '▶ 播放';
+    if (playBtn) playBtn.textContent = isPlaying ? '⏸ 暂停' : pending ? '取消加载' : '▶ 播放';
+    toggleBtn?.setAttribute('aria-label', isPlaying ? '暂停音乐' : pending ? '取消加载音乐' : '播放音乐');
+    toggleBtn?.setAttribute('aria-expanded', String(panelOpen));
     discEl?.classList.toggle('vinyl-spinning', isPlaying);
     panelEl?.classList.toggle('hidden', !panelOpen);
   };
 
   const stopPlayback = () => {
+    requestId++;
+    pending = false;
     isPlaying = false;
     synth.stop();
     audioEl.pause();
-    usingAudioFile = false;
+    usingSynth = false;
     updateUI();
   };
 
   const startPlayback = async () => {
+    if (isPlaying || pending) return;
+    const id = ++requestId;
     const track = TRACKS[trackIndex];
-    isPlaying = true;
+    pending = true;
     updateUI();
 
-    // Try real custom audio file in assets/audio/ first; fall back cleanly to built-in warm music-box synth
+    // Start both unlock requests during the tap. Only the selected source produces sound.
+    const synthReady = synth.prepare().catch(() => false);
     try {
-      const head = await fetch(track.audioSrc, { method: 'HEAD' });
-      if (head.ok) {
-        audioEl.src = track.audioSrc;
-        await audioEl.play();
-        usingAudioFile = true;
+      if (audioEl.getAttribute('src') !== track.audioSrc) audioEl.src = track.audioSrc;
+      await audioEl.play();
+    } catch {
+      if (id !== requestId) return;
+      const ready = await synthReady;
+      if (id !== requestId) return;
+      usingSynth = ready && synth.start(track.notes);
+      if (!usingSynth) {
+        stopPlayback();
+        showToast('音乐暂未开始，可以再点一下右下角的唱片', 'error');
         return;
       }
-    } catch {
-      // No local mp3 present; use built-in gentle synth
     }
-
-    usingAudioFile = false;
-    const ok = synth.start(track.notes);
-    if (!ok) {
-      isPlaying = false;
-      updateUI();
-      showToast('当前浏览器不支持音频播放', 'error');
-    }
+    if (id !== requestId) return;
+    pending = false;
+    isPlaying = usingSynth || !audioEl.paused;
+    updateUI();
   };
 
-  toggleBtn?.addEventListener('click', () => {
-    panelOpen = !panelOpen;
-    if (!isPlaying && panelOpen) {
-      // Stay muted until user explicitly clicks play — never auto-play unexpectedly!
-      updateUI();
-    } else {
+  audioEl.addEventListener('pause', () => {
+    if (!pending && !usingSynth && audioEl.paused) {
+      isPlaying = false;
       updateUI();
     }
+  });
+
+  toggleBtn?.addEventListener('click', () => {
+    panelOpen = true;
+    if (isPlaying || pending) stopPlayback();
+    else startPlayback();
   });
 
   closePanelBtn?.addEventListener('click', () => {
@@ -162,7 +177,7 @@ export function initVinylModule() {
   });
 
   playBtn?.addEventListener('click', () => {
-    if (isPlaying) {
+    if (isPlaying || pending) {
       stopPlayback();
     } else {
       startPlayback();
@@ -171,7 +186,7 @@ export function initVinylModule() {
 
   nextBtn?.addEventListener('click', () => {
     trackIndex = (trackIndex + 1) % TRACKS.length;
-    if (isPlaying) {
+    if (isPlaying || pending) {
       stopPlayback();
       startPlayback();
     } else {
@@ -181,5 +196,5 @@ export function initVinylModule() {
 
   updateUI();
 
-  return { stopPlayback };
+  return { startPlayback, stopPlayback };
 }

@@ -1,10 +1,15 @@
-const CACHE_NAME = 'two-city-memories-v3-stage4-p4';
+const CACHE_NAME = 'two-city-memories-v4-album-cover';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './assets/css/main.css',
+  './assets/css/entrance.css',
+  './images/01_jinan_baotuquan.webp',
+  './images/02_lianyungang_sea.webp',
+  './assets/audio/our-song.mp3',
+  './assets/audio/sea-breeze.mp3',
   './assets/icons/icon.svg',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
@@ -30,6 +35,7 @@ const CORE_ASSETS = [
   './js/modules/wishlist.js',
   './js/modules/letters.js',
   './js/modules/vinyl.js',
+  './js/modules/entrance.js',
   './js/modules/effects.js'
 ];
 
@@ -72,7 +78,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(request, isCodeOrDoc ? { cache: 'no-cache' } : undefined)
       .then((response) => {
-        if (response && response.ok) {
+        if (response && response.ok && response.status !== 206) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }
