@@ -8,7 +8,13 @@ import {
   ACTIVE_SYNC_INTERVAL_MS,
   IDLE_SYNC_INTERVAL_MS,
   ACTIVE_SYNC_WINDOW_MS,
+  SIGNAL_URGENCIES,
+  URGENT_COOLDOWN_MS,
   normalizeSignalNote,
+  normalizeUrgency,
+  isBeijingQuietHours,
+  resolveDefaultUrgency,
+  extractCopyableSnippet,
   formatBarkPreviewBody,
   buildBarkDeepLink,
   parseSignalDeepLink,
@@ -25,11 +31,16 @@ import {
   parseContentRangeTotal,
   sanitizePostgrestSearch,
   buildSignalsQueryPath,
+  buildSignalsCountPath,
+  isMissingColumnError,
   mapSignalRow
 } from '../supabase/functions/two-city-api/signals.ts';
 import {
   buildBarkUrl,
-  truncateBarkBody
+  truncateBarkBody,
+  buildBarkPushBody,
+  buildBarkRecallBody,
+  getPartnerBarkIconUrl
 } from '../supabase/functions/two-city-api/bark.ts';
 import { createDefaultState, normalizeState } from '../js/schema.js';
 import { STORAGE_KEY_V2, MemoryStore } from '../js/store.js';
@@ -269,7 +280,11 @@ test('backend signals helpers parse Content-Range, sanitize search, build query 
     label: '悄悄话',
     note: '很长的一段思念',
     huggedBack: true,
-    createdAt: '2026-12-01T12:00:00Z'
+    createdAt: '2026-12-01T12:00:00Z',
+    urgency: 'normal',
+    imagePath: '',
+    imageUrl: '',
+    isSpoiler: false
   });
 });
 
@@ -355,4 +370,159 @@ test('applyCloudSyncDraft preserves older paginated signals when preserveOlder i
   assert.equal(draft.signals.find((s) => s.id === 'sig_30').huggedBack, true);
   assert.deepEqual(draft.signalStats, { total: 42, weekly: 16, hasMore: true });
   assert.notEqual(computeCloudSyncFingerprint(draft), fpBefore);
+});
+
+test('M5.2 quiet-hours detection, default urgency, and urgency normalization work across midnight in Asia/Shanghai', () => {
+  assert.equal(URGENT_COOLDOWN_MS, 5 * 60 * 1000);
+  assert.equal(SIGNAL_URGENCIES.length, 3);
+  assert.equal(normalizeUrgency('quiet'), 'quiet');
+  assert.equal(normalizeUrgency('urgent'), 'urgent');
+  assert.equal(normalizeUrgency('invalid'), 'normal');
+
+  // Beijing 23:45 (15:45 UTC) -> quiet
+  assert.equal(isBeijingQuietHours(new Date('2026-12-01T15:45:00Z')), true);
+  assert.equal(resolveDefaultUrgency(new Date('2026-12-01T15:45:00Z')), 'quiet');
+  // Beijing 02:10 (18:10 UTC prev day) -> quiet
+  assert.equal(isBeijingQuietHours(new Date('2026-11-30T18:10:00Z')), true);
+  // Beijing 07:29 -> quiet; 07:30 -> normal
+  assert.equal(isBeijingQuietHours(new Date('2026-11-30T23:29:00Z')), true);
+  assert.equal(isBeijingQuietHours(new Date('2026-11-30T23:30:00Z')), false);
+  assert.equal(resolveDefaultUrgency(new Date('2026-11-30T23:30:00Z')), 'normal');
+  // Beijing 23:29 -> normal; 23:30 -> quiet
+  assert.equal(isBeijingQuietHours(new Date('2026-12-01T15:29:00Z')), false);
+  assert.equal(isBeijingQuietHours(new Date('2026-12-01T15:30:00Z')), true);
+});
+
+test('M5.2 extractCopyableSnippet extracts train numbers, pickup codes, and URLs cleanly', () => {
+  assert.equal(extractCopyableSnippet('我买了明天的 G108 次高铁票，12点到！'), 'G108');
+  assert.equal(extractCopyableSnippet('奶茶帮你点好啦，取餐码：A382'), 'A382');
+  assert.equal(extractCopyableSnippet('快递到驿站了 取件码 4-2-1098 记得拿'), '4-2-1098');
+  assert.equal(extractCopyableSnippet('看看这家店 https://example.com/menu?id=7 超好吃'), 'https://example.com/menu?id=7');
+  assert.equal(extractCopyableSnippet('隔着 740 公里突然很想你'), '');
+  assert.equal(extractCopyableSnippet('取餐码 A382', { isSpoiler: true }), '');
+});
+
+test('M5.2 backend bark V2 builder maps quiet/normal/urgent, subtitle, avatar icon, image, spoiler, and recall', () => {
+  const siteUrl = 'https://gooddaybro.github.io/two-city-memories/';
+  assert.equal(
+    getPartnerBarkIconUrl(siteUrl, 'beijing'),
+    'https://gooddaybro.github.io/two-city-memories/assets/icons/avatar-dog.png'
+  );
+  assert.equal(
+    getPartnerBarkIconUrl(siteUrl, 'lyg'),
+    'https://gooddaybro.github.io/two-city-memories/assets/icons/avatar-pig.png'
+  );
+
+  const quietPayload = buildBarkPushBody({
+    deviceKey: 'dk_1',
+    siteUrl,
+    id: 'sig_q1',
+    sender: 'beijing',
+    title: '🐶 许金阳发来一条消息',
+    subtitle: '北京 · 🔬 实验室搬砖',
+    body: '晚安小猪',
+    urgency: 'quiet',
+    group: '双城悄悄话',
+    urlPath: '#signal?sid=sig_q1'
+  });
+  assert.equal(quietPayload.level, 'passive');
+  assert.equal(quietPayload.sound, 'silence');
+  assert.equal(quietPayload.id, 'sig_q1');
+  assert.equal(quietPayload.subtitle, '北京 · 🔬 实验室搬砖');
+  assert.equal(quietPayload.group, '双城悄悄话');
+  assert.equal(quietPayload.call, undefined);
+  assert.ok(quietPayload.icon.endsWith('/assets/icons/avatar-dog.png'));
+
+  const urgentPayload = buildBarkPushBody({
+    deviceKey: 'dk_1',
+    siteUrl,
+    id: 'sig_u1',
+    sender: 'lyg',
+    title: '🚨 渐姝君紧急呼叫',
+    body: '快看手机！G108 马上检票啦',
+    urgency: 'urgent',
+    imageUrl: 'https://signed.example/pic.jpg',
+    copy: 'G108',
+    group: '双城悄悄话',
+    urlPath: '#signal?sid=sig_u1'
+  });
+  assert.equal(urgentPayload.level, 'timeSensitive');
+  assert.equal(urgentPayload.call, '1');
+  assert.equal(urgentPayload.sound, 'alarm');
+  assert.equal(urgentPayload.image, 'https://signed.example/pic.jpg');
+  assert.equal(urgentPayload.copy, 'G108');
+  assert.ok(urgentPayload.icon.endsWith('/assets/icons/avatar-pig.png'));
+
+  const spoilerPayload = buildBarkPushBody({
+    deviceKey: 'dk_1',
+    siteUrl,
+    id: 'sig_s1',
+    sender: 'beijing',
+    title: '🐶 许金阳发来悄悄话',
+    body: '超级肉麻的话和秘密照片 G108',
+    urgency: 'normal',
+    imageUrl: 'https://signed.example/secret.jpg',
+    copy: 'G108',
+    isSpoiler: true,
+    group: '双城悄悄话',
+    urlPath: '#signal?sid=sig_s1'
+  });
+  assert.ok(spoilerPayload.body.includes('神秘刮刮纸条'));
+  assert.equal(spoilerPayload.body.includes('肉麻'), false);
+  assert.equal(spoilerPayload.image, undefined);
+  assert.equal(spoilerPayload.copy, undefined);
+
+  assert.deepEqual(buildBarkRecallBody('dk_1', 'sig_q1'), {
+    device_key: 'dk_1',
+    id: 'sig_q1',
+    delete: '1'
+  });
+});
+
+test('M5.2 backend signals query supports deleted_at filtering, fallback toggle, and 42703 detection', () => {
+  const activeQuery = buildSignalsQueryPath({ limit: 30, includeDeletedFilter: true });
+  assert.ok(activeQuery.includes('deleted_at=is.null'));
+
+  const fallbackQuery = buildSignalsQueryPath({ limit: 30, includeDeletedFilter: false });
+  assert.equal(fallbackQuery.includes('deleted_at=is.null'), false);
+
+  const countQuery = buildSignalsCountPath({ from: 'beijing', includeDeletedFilter: true });
+  assert.ok(countQuery.includes('deleted_at=is.null'));
+  assert.ok(countQuery.includes('from_partner=eq.beijing'));
+
+  assert.equal(isMissingColumnError(new Error('DB 400: {"code":"42703","message":"column love_signals.deleted_at does not exist"}')), true);
+  assert.equal(isMissingColumnError(new Error('DB 500: internal')), false);
+});
+
+test('M5.2 normalizeState preserves signal M5.2 fields and sync fingerprint ignores rotating imageUrl token', () => {
+  const s1 = normalizeState({
+    signals: [
+      {
+        id: 'sig_img_1',
+        from: 'beijing',
+        note: '北京晚霞',
+        urgency: 'quiet',
+        imagePath: 'signals/beijing/sigimg_1.jpg',
+        imageUrl: 'https://example.supabase.co/storage/v1/object/sign/couple-photos/signals/beijing/sigimg_1.jpg?token=aaa',
+        isSpoiler: true,
+        createdAt: '2026-12-01T18:00:00Z'
+      }
+    ]
+  });
+  const s2 = normalizeState({
+    signals: [
+      {
+        ...s1.signals[0],
+        imageUrl: 'https://example.supabase.co/storage/v1/object/sign/couple-photos/signals/beijing/sigimg_1.jpg?token=bbb'
+      }
+    ]
+  });
+
+  assert.equal(s1.signals[0].urgency, 'quiet');
+  assert.equal(s1.signals[0].imagePath, 'signals/beijing/sigimg_1.jpg');
+  assert.equal(s1.signals[0].isSpoiler, true);
+  assert.equal(computeCloudSyncFingerprint(s1), computeCloudSyncFingerprint(s2));
+
+  s2.signals[0].isSpoiler = false;
+  assert.notEqual(computeCloudSyncFingerprint(s1), computeCloudSyncFingerprint(s2));
 });

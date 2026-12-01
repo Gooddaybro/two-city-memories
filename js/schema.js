@@ -4,7 +4,11 @@ import {
   CITY_COORDS,
   DEFAULT_STATE
 } from '../data/defaults.js';
-import { normalizeSignalNote, SIGNAL_NOTE_MAX_LENGTH } from './utils/stage5-signal-logic.js';
+import {
+  normalizeSignalNote,
+  normalizeUrgency,
+  SIGNAL_NOTE_MAX_LENGTH
+} from './utils/stage5-signal-logic.js';
 
 export { SCHEMA_VERSION, CORE_WISH_TEXT };
 
@@ -232,7 +236,11 @@ function normalizeSignal(item, idx) {
       typeof src.createdAt === 'string' && src.createdAt.trim()
         ? src.createdAt.trim()
         : new Date().toISOString(),
-    huggedBack: Boolean(src.huggedBack)
+    huggedBack: Boolean(src.huggedBack),
+    urgency: normalizeUrgency(src.urgency),
+    imagePath: typeof src.imagePath === 'string' ? src.imagePath.trim() : '',
+    imageUrl: typeof src.imageUrl === 'string' ? src.imageUrl.trim() : '',
+    isSpoiler: Boolean(src.isSpoiler)
   };
 }
 

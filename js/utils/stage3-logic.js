@@ -71,7 +71,21 @@ export function computeCloudSyncFingerprint(state) {
       : null,
     moods: s.moods || null,
     wishes: Array.isArray(s.wishes) ? s.wishes : [],
-    signals: Array.isArray(s.signals) ? s.signals : [],
+    signals: Array.isArray(s.signals)
+      ? s.signals.map((sig) => ({
+          id: sig.id,
+          from: sig.from,
+          presetId: sig.presetId,
+          icon: sig.icon,
+          label: sig.label,
+          note: sig.note,
+          huggedBack: Boolean(sig.huggedBack),
+          createdAt: sig.createdAt,
+          urgency: sig.urgency || 'normal',
+          imagePath: sig.imagePath || '',
+          isSpoiler: Boolean(sig.isSpoiler)
+        }))
+      : [],
     signalStats: s.signalStats || null,
     capsules: Array.isArray(s.capsules) ? s.capsules : [],
     // Exclude rotating signed URL (`path`) so 45s silent polling never re-renders gallery unnecessarily

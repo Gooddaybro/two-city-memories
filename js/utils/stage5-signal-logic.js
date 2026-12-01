@@ -4,6 +4,51 @@ export const SIGNAL_LOCAL_CACHE_LIMIT = 60;
 export const ACTIVE_SYNC_INTERVAL_MS = 10_000;
 export const IDLE_SYNC_INTERVAL_MS = 45_000;
 export const ACTIVE_SYNC_WINDOW_MS = 3 * 60 * 1000;
+export const URGENT_COOLDOWN_MS = 5 * 60 * 1000;
+
+export const SIGNAL_URGENCIES = [
+  { id: 'quiet', icon: '🌙', label: '轻悄悄', desc: '静默送达不亮屏不响铃' },
+  { id: 'normal', icon: '💌', label: '普通', desc: '正常推送，突破通知摘要' },
+  { id: 'urgent', icon: '🚨', label: '呼叫TA', desc: '持续响铃 30 秒，5 分钟冷却' }
+];
+
+const VALID_URGENCIES = new Set(['quiet', 'normal', 'urgent']);
+
+export function normalizeUrgency(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  return VALID_URGENCIES.has(val) ? val : 'normal';
+}
+
+export function isBeijingQuietHours(now = new Date()) {
+  const ts = now instanceof Date ? now.getTime() : Number(now);
+  const safeTs = Number.isFinite(ts) ? ts : Date.now();
+  const bj = new Date(safeTs + 8 * 60 * 60 * 1000);
+  const mins = bj.getUTCHours() * 60 + bj.getUTCMinutes();
+  return mins >= 23 * 60 + 30 || mins < 7 * 60 + 30;
+}
+
+export function resolveDefaultUrgency(now = new Date()) {
+  return isBeijingQuietHours(now) ? 'quiet' : 'normal';
+}
+
+export function extractCopyableSnippet(text, { isSpoiler = false } = {}) {
+  if (isSpoiler) return '';
+  const src = String(text || '').trim();
+  if (!src) return '';
+
+  const codeMatch = src.match(
+    /(?:取餐码|取件码|核销码|兑换码|提货码|验证码|快递单号|口令)[\s:：#]*([A-Za-z0-9][A-Za-z0-9-]{2,19})/
+  );
+  if (codeMatch?.[1]) return codeMatch[1];
+
+  const trainMatch = src.match(/(?<![A-Za-z0-9])([GDZTKCY]\d{1,4})(?![A-Za-z0-9])/i);
+  if (trainMatch?.[1]) return trainMatch[1].toUpperCase();
+
+  const urlMatch = src.match(/https?:\/\/[^\s，。！？；、）】》"']+/i);
+  if (urlMatch?.[0]) return urlMatch[0];
+
+  return '';
+}
 
 const ALLOWED_DEEP_LINK_TARGETS = new Set([
   'signal',
