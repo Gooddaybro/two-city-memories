@@ -24,6 +24,15 @@ import {
   sanitizeCustomPresets,
   toggleReactionRows
 } from './signals.ts';
+import {
+  extractShortcutTokenFromRequest,
+  formatQuickSendSuccessMessage,
+  generateShortcutToken,
+  hashShortcutToken,
+  isShortcutTokenFormat,
+  maskShortcutToken,
+  resolveShortcutUrgency
+} from './shortcuts.ts';
 
 const ALLOWED_ORIGINS = new Set([
   'https://gooddaybro.github.io',
@@ -129,7 +138,7 @@ function corsHeaders(origin: string | null) {
   return {
     'Access-Control-Allow-Origin': allow,
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Shortcut-Token',
     'Content-Type': 'application/json; charset=utf-8'
   };
 }
@@ -190,6 +199,52 @@ async function verifyToken(req: Request): Promise<VerifiedAuth | null> {
   } catch {
     return null;
   }
+}
+
+const DEFAULT_QUICK_PRESETS: Record<
+  string,
+  { icon: string; label: string; defaultNote: string; sound: string }
+> = {
+  miss: { icon: '🐾', label: '突然想你', defaultNote: '隔着 740 公里突然很想你！', sound: 'bell' },
+  eat: { icon: '🍜', label: '催你干饭', defaultNote: '再忙也要按时好好吃饭哦！', sound: 'glass' },
+  hug: { icon: '🫂', label: '远程充能', defaultNote: '发来一个跨越山海的大大抱抱！', sound: 'minuet' },
+  night: { icon: '🌙', label: '晚安信号', defaultNote: '早点休息别熬夜，晚安好梦~', sound: 'silence' }
+};
+
+async function verifyShortcutToken(
+  rawToken: string
+): Promise<{ partner: 'beijing' | 'lyg' } | { error: string; status: number } | null> {
+  const clean = String(rawToken || '').trim();
+  if (!isShortcutTokenFormat(clean)) return null;
+
+  const incomingHash = await hashShortcutToken(clean);
+  let rows: Array<Record<string, unknown>> = [];
+  try {
+    const res = await dbFetch('shortcut_tokens?select=partner_id,token_hash');
+    rows = Array.isArray(res) ? res : [];
+  } catch (err) {
+    if (isMissingRelationError(err)) {
+      return {
+        error: '数据库尚未执行 M5.4 建表 SQL（缺少 shortcut_tokens 表），请先在 Supabase 执行建表脚本',
+        status: 503
+      };
+    }
+    throw err;
+  }
+
+  for (const row of rows) {
+    const partnerId = row.partner_id === 'lyg' ? 'lyg' : row.partner_id === 'beijing' ? 'beijing' : null;
+    const storedHash = String(row.token_hash || '').trim();
+    if (partnerId && storedHash && timingSafeEqualStr(incomingHash, storedHash)) {
+      // Best-effort update last_used_at asynchronously
+      dbFetch(`shortcut_tokens?partner_id=eq.${partnerId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ last_used_at: new Date().toISOString() })
+      }).catch(() => null);
+      return { partner: partnerId };
+    }
+  }
+  return null;
 }
 
 async function dbFetch(path: string, init: RequestInit = {}) {
@@ -781,13 +836,259 @@ Deno.serve(async (req: Request) => {
       return jsonResp(result, 200, origin);
     }
 
-    // All private read (/sync) and write endpoints require a valid HMAC identity token
+    // M5.4 Dedicated iOS Shortcuts quick-send endpoint (least-privilege shortcut token OR web HMAC token)
+    if (req.method === 'POST' && route === '/signals/quick') {
+      const clientKey = getClientKey(req);
+      const rate = checkAuthRateLimit(clientKey);
+      if (!rate.allowed) {
+        return jsonResp(
+          {
+            ok: false,
+            error: `验证失败次数过多，请 ${Math.max(1, Math.ceil((rate.retryAfterSec || 60) / 60))} 分钟后再试`
+          },
+          429,
+          origin
+        );
+      }
+
+      const body = await req.json().catch(() => ({}));
+      let quickPartner: 'beijing' | 'lyg' | null = null;
+      const shortcutRaw = extractShortcutTokenFromRequest(req, body);
+
+      if (shortcutRaw) {
+        const verified = await verifyShortcutToken(shortcutRaw);
+        if (verified && 'error' in verified) {
+          return jsonResp({ ok: false, error: verified.error }, verified.status, origin);
+        }
+        if (verified && 'partner' in verified) {
+          quickPartner = verified.partner;
+        }
+      } else {
+        const webAuth = await verifyToken(req);
+        if (webAuth) quickPartner = webAuth.partner;
+      }
+
+      if (!quickPartner) {
+        recordAuthFailure(clientKey);
+        return jsonResp(
+          { ok: false, error: '快捷指令密钥无效或已停用，请在双城纪念册中重新生成并更新快捷指令' },
+          401,
+          origin
+        );
+      }
+      clearAuthFailures(clientKey);
+
+      // Cooldown check (5s standard)
+      const latest = await dbFetchSignals((inc) =>
+        `love_signals?from_partner=eq.${quickPartner}&order=created_at.desc&limit=1${inc ? '&deleted_at=is.null' : ''}`
+      );
+      if (latest?.[0]?.created_at && Date.now() - Date.parse(latest[0].created_at) < 5_000) {
+        return jsonResp({ ok: false, error: '电波发射太快啦，休息 5 秒再发~' }, 429, origin);
+      }
+
+      const rawPresetKey = String(body?.preset || body?.presetId || '').trim();
+      let matchedPreset: { id: string; icon: string; label: string; defaultNote: string; sound: string; urgency?: string } | null = null;
+
+      if (rawPresetKey && rawPresetKey !== 'custom') {
+        const settingsRows = await dbFetch('couple_settings?id=eq.default&limit=1').catch(() => []);
+        const customList = Array.isArray(settingsRows?.[0]?.custom_presets)
+          ? sanitizeCustomPresets(settingsRows[0].custom_presets)
+          : [];
+        const fromCustom = customList.find((p) => p.id === rawPresetKey || p.label === rawPresetKey);
+        if (fromCustom) {
+          matchedPreset = fromCustom;
+        } else if (DEFAULT_QUICK_PRESETS[rawPresetKey]) {
+          matchedPreset = { id: rawPresetKey, ...DEFAULT_QUICK_PRESETS[rawPresetKey] };
+        }
+      }
+
+      const rawNote = String(body?.note ?? '')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+        .slice(0, SIGNAL_NOTE_MAX_LEN);
+      const noteText = rawNote || matchedPreset?.defaultNote || '';
+      if (!noteText) {
+        return jsonResp({ ok: false, error: '消息内容不能为空哦（请传 note 或 preset 参数）' }, 400, origin);
+      }
+
+      const urgency = resolveShortcutUrgency(body?.urgency || matchedPreset?.urgency || 'auto');
+      const isSpoiler = Boolean(body?.isSpoiler);
+
+      if (urgency === 'urgent') {
+        const latestUrgent = await dbFetch(
+          `love_signals?from_partner=eq.${quickPartner}&urgency=eq.urgent&deleted_at=is.null&order=created_at.desc&limit=1`
+        ).catch((err) => (isMissingColumnError(err) ? [] : Promise.reject(err)));
+        if (
+          latestUrgent?.[0]?.created_at &&
+          Date.now() - Date.parse(latestUrgent[0].created_at) < SIGNAL_URGENT_COOLDOWN_MS
+        ) {
+          const remainMin = Math.max(
+            1,
+            Math.ceil((SIGNAL_URGENT_COOLDOWN_MS - (Date.now() - Date.parse(latestUrgent[0].created_at))) / 60_000)
+          );
+          return jsonResp(
+            { ok: false, error: `紧急呼叫冷却中，约 ${remainMin} 分钟后再试` },
+            429,
+            origin
+          );
+        }
+      }
+
+      const quickSender = PARTNER_NAMES[quickPartner];
+      const quickTarget = PARTNER_NAMES[quickPartner === 'beijing' ? 'lyg' : 'beijing'];
+      const signalId = `sig_${Date.now()}`;
+      const createdAt = new Date().toISOString();
+      const baseRow = {
+        id: signalId,
+        from_partner: quickPartner,
+        preset_id: matchedPreset ? matchedPreset.id : 'custom',
+        icon: String(body?.icon || matchedPreset?.icon || '📱').slice(0, 8),
+        label: String(body?.label || matchedPreset?.label || '快捷纸条').slice(0, 20),
+        note: noteText,
+        hugged_back: false,
+        created_at: createdAt
+      };
+      const fullRow = {
+        ...baseRow,
+        urgency,
+        image_path: null,
+        is_spoiler: isSpoiler
+      };
+
+      try {
+        await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(fullRow) });
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(baseRow) });
+        } else {
+          throw err;
+        }
+      }
+
+      const moodRows = await dbFetch(`couple_moods?partner_id=eq.${quickPartner}&select=icon,label&limit=1`).catch(() => []);
+      const moodRow = moodRows?.[0];
+      const subtitle = moodRow?.label
+        ? `${quickSender.city} · ${moodRow.icon || '✨'} ${moodRow.label}`
+        : `${quickSender.city} · 锁屏快捷纸条`;
+      const urgencyPrefix = urgency === 'urgent' ? '🚨 ' : urgency === 'quiet' ? '🌙 ' : '';
+      const pushTitle = matchedPreset
+        ? `${urgencyPrefix}${baseRow.icon} ${quickSender.name}（${quickSender.nick}）发来「${baseRow.label}」`
+        : `${urgencyPrefix}${quickSender.emoji} ${quickSender.name}（${quickSender.nick}）发来一条消息`;
+      const copySnippet = extractCopyableFromText(noteText, isSpoiler);
+
+      const push = await pushBarkToPartner(quickPartner, pushTitle, noteText, {
+        id: signalId,
+        subtitle,
+        urgency,
+        sound: String(body?.sound || matchedPreset?.sound || 'bell'),
+        group: '双城悄悄话',
+        urlPath: `#signal?sid=${encodeURIComponent(signalId)}`,
+        isSpoiler,
+        copy: copySnippet || undefined
+      });
+
+      const message = formatQuickSendSuccessMessage({
+        targetName: quickTarget.name,
+        targetNick: quickTarget.nick,
+        urgency,
+        barkSent: Boolean(push.sent)
+      });
+
+      return jsonResp(
+        {
+          ok: true,
+          id: signalId,
+          from: quickPartner,
+          deliveredTo: quickTarget.name,
+          urgency,
+          barkSent: Boolean(push.sent),
+          message
+        },
+        200,
+        origin
+      );
+    }
+
+    // All private read (/sync) and write endpoints require a valid Web HMAC identity token
     const auth = await verifyToken(req);
     if (!auth) {
       return jsonResp({ error: '请先输入口令认领你的身份（小狗 / 小猪）' }, 401, origin);
     }
     const partner = auth.partner;
     const sender = PARTNER_NAMES[partner];
+
+    if (req.method === 'GET' && route === '/auth/shortcut-token') {
+      try {
+        const rows = await dbFetch(
+          `shortcut_tokens?partner_id=eq.${partner}&select=token_prefix,created_at,last_used_at&limit=1`
+        );
+        const row = rows?.[0];
+        return jsonResp(
+          {
+            ok: true,
+            configured: Boolean(row),
+            prefix: row ? String(row.token_prefix || '') : '',
+            createdAt: row?.created_at || null,
+            lastUsedAt: row?.last_used_at || null,
+            schemaMigrated: true
+          },
+          200,
+          origin
+        );
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp(
+            { ok: true, configured: false, prefix: '', createdAt: null, lastUsedAt: null, schemaMigrated: false },
+            200,
+            origin
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (req.method === 'POST' && route === '/auth/shortcut-token') {
+      const token = generateShortcutToken();
+      const tokenHash = await hashShortcutToken(token);
+      const tokenPrefix = maskShortcutToken(token);
+      const createdAt = new Date().toISOString();
+      try {
+        await dbFetch('shortcut_tokens?on_conflict=partner_id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify({
+            partner_id: partner,
+            token_hash: tokenHash,
+            token_prefix: tokenPrefix,
+            created_at: createdAt,
+            last_used_at: null
+          })
+        });
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp(
+            { error: '数据库尚未执行 M5.4 建表 SQL（缺少 shortcut_tokens 表），请先在 Supabase SQL Editor 执行建表脚本' },
+            503,
+            origin
+          );
+        }
+        throw err;
+      }
+      return jsonResp(
+        { ok: true, token, prefix: tokenPrefix, createdAt },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'DELETE' && route === '/auth/shortcut-token') {
+      try {
+        await dbFetch(`shortcut_tokens?partner_id=eq.${partner}`, { method: 'DELETE' });
+      } catch (err) {
+        if (!isMissingRelationError(err)) throw err;
+      }
+      return jsonResp({ ok: true }, 200, origin);
+    }
 
     if (req.method === 'GET' && route === '/sync') {
       const weekCutoffIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();

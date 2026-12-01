@@ -216,6 +216,20 @@ create index if not exists idx_scheduled_signals_partner
 alter table public.scheduled_signals enable row level security;
 grant all on table public.scheduled_signals to service_role;
 
+-- =====================================================================
+-- 11. M5.4 iPhone 快捷指令独立可吊销密钥表（仅存 SHA-256 哈希，永不落盘明文）
+-- =====================================================================
+create table if not exists public.shortcut_tokens (
+  partner_id text primary key check (partner_id in ('beijing', 'lyg')),
+  token_hash text not null,
+  token_prefix text not null default '',
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+
+alter table public.shortcut_tokens enable row level security;
+grant all on table public.shortcut_tokens to service_role;
+
 -- 可选（如需 5 分钟级更精准投递，可在 Supabase 启用 pg_cron + pg_net 后执行）：
 -- select cron.schedule(
 --   'two-city-scheduled-signals',
