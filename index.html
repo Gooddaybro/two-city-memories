@@ -208,8 +208,17 @@
           </div>
         </div>
 
-        <!-- Free-text Message Bar with Dedicated Send Button (Multiline up to 300 chars + M5.2 Bark Controls) -->
+        <!-- Free-text Message Bar with Dedicated Send Button (Multiline up to 300 chars + M5.2/M5.3 Controls) -->
         <form id="signalComposeForm" class="space-y-2">
+          <!-- M5.3 Reply Quote Preview Bar -->
+          <div id="signalReplyBar" class="hidden flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-[var(--border-color)] text-[11px]">
+            <div class="min-w-0 truncate font-sans text-[var(--text-secondary)]">
+              <span class="font-mono text-[var(--accent-gold)] mr-1">↩ 回复</span>
+              <span id="signalReplyBarText"></span>
+            </div>
+            <button type="button" id="cancelSignalReplyBtn" aria-label="取消回复" class="text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1 shrink-0">✕</button>
+          </div>
+
           <div class="space-y-1">
             <div class="flex items-end gap-2">
               <textarea
@@ -226,7 +235,7 @@
             <div id="signalCharCount" class="hidden text-right text-[10px] font-mono text-[var(--text-muted)] pr-1">0/300</div>
           </div>
 
-          <!-- M5.2 Compact Bark Controls: Attachment / Doodle / Spoiler / Urgency -->
+          <!-- M5.2/M5.3 Compact Bark Controls: Attachment / Doodle / Spoiler / Schedule / Urgency -->
           <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
             <div class="flex items-center flex-wrap gap-1.5">
               <input type="file" id="signalImageInput" accept="image/*" class="hidden">
@@ -239,12 +248,32 @@
               <button type="button" id="signalSpoilerToggle" aria-pressed="false" title="锁屏隐藏正文和图片，防实验室/旁人偷看" class="signal-tool-chip">
                 <span>🙈</span><span>隐私盲盒</span>
               </button>
+              <button type="button" id="signalScheduleToggle" aria-pressed="false" title="设定未来某个时间自动投递并推送 Bark" class="signal-tool-chip">
+                <span>⏰</span><span>定时</span>
+              </button>
             </div>
 
             <div id="signalUrgencyBar" class="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/5 border border-[var(--border-subtle)]" role="radiogroup" aria-label="Bark 打扰强度">
               <button type="button" data-urgency="quiet" title="静默送达，不亮屏不响铃" class="signal-urgency-chip">🌙 轻悄悄</button>
               <button type="button" data-urgency="normal" title="正常推送，突破定时摘要" class="signal-urgency-chip active">💌 普通</button>
               <button type="button" data-urgency="urgent" title="持续响铃 30 秒，5 分钟冷却" class="signal-urgency-chip">🚨 呼叫TA</button>
+            </div>
+          </div>
+
+          <!-- M5.3 Schedule Delivery Picker Strip -->
+          <div id="signalScheduleBar" class="hidden p-2.5 rounded-xl bg-white/5 border border-[var(--border-color)] space-y-2 text-[10px] font-mono">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <span class="text-[var(--accent-gold)]">⏰ 选择定时送达时间（对方到期前不可见）</span>
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-schedule-preset="30m" class="signal-filter-chip">30分钟后</button>
+                <button type="button" data-schedule-preset="1h" class="signal-filter-chip">1小时后</button>
+                <button type="button" data-schedule-preset="tonight23" class="signal-filter-chip">今夜23:00</button>
+                <button type="button" data-schedule-preset="tomorrow08" class="signal-filter-chip">明早08:00</button>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <input type="datetime-local" id="signalDeliverAtInput" class="app-input flex-1 rounded-xl px-2.5 py-1.5 text-[11px] font-mono">
+              <button type="button" id="closeScheduleBarBtn" class="px-2 py-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]">取消定时</button>
             </div>
           </div>
 
@@ -264,21 +293,42 @@
           </div>
         </form>
 
-        <!-- 4 Compact Quick-Poke Pills -->
-        <div id="signalPresetBar" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <!-- Populated by signals.js -->
+        <!-- Customizable Quick-Poke Pills -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+            <span>快捷暗号 · 一键直发</span>
+            <button type="button" id="openSignalPresetsBtn" class="hover:text-[var(--accent-gold)] transition">⚙️ 自定义暗号</button>
+          </div>
+          <div id="signalPresetBar" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <!-- Populated by signals.js -->
+          </div>
+        </div>
+
+        <!-- M5.3 Sender's Pending Scheduled Notes Tray -->
+        <div id="signalScheduledBox" class="hidden rounded-xl bg-amber-500/5 border border-[var(--border-subtle)] p-2.5 space-y-2">
+          <div class="flex items-center justify-between text-[10px] font-mono text-[var(--accent-gold)]">
+            <span id="signalScheduledTitle">⏳ 我的待投递定时纸条</span>
+            <span class="text-[var(--text-muted)]">仅你自己可见</span>
+          </div>
+          <div id="signalScheduledList" class="space-y-1.5"></div>
         </div>
 
         <!-- Animated Cross-City Pulse Stage -->
         <div id="signalPulseStage"></div>
 
-        <!-- Compact Heartbeat Wall (Latest 5 by default, expandable to unlimited history + search) -->
+        <!-- Compact Heartbeat Wall (Latest 5 by default, expandable to unlimited history + search + bubble view) -->
         <div class="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
-          <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
             <span id="signalWallTitle">双城心跳墙 · 最新互动</span>
-            <button id="toggleSignalWallBtn" type="button" class="hidden text-[var(--accent-gold)] hover:underline transition">
-              展开全部 ▾
-            </button>
+            <div class="flex items-center gap-2">
+              <div id="signalViewModeBar" class="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/5 border border-[var(--border-subtle)]">
+                <button type="button" data-signal-view="cards" class="signal-view-chip active">📋 卡片</button>
+                <button type="button" data-signal-view="bubbles" class="signal-view-chip">💬 气泡</button>
+              </div>
+              <button id="toggleSignalWallBtn" type="button" class="hidden text-[var(--accent-gold)] hover:underline transition">
+                展开全部 ▾
+              </button>
+            </div>
           </div>
 
           <!-- Expanded Filter & Search Toolbar -->
@@ -1360,6 +1410,34 @@
         <div class="flex items-center gap-2">
           <button type="button" id="cancelDoodleModalBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition">取消</button>
           <button type="button" id="confirmDoodleBtn" class="px-4 py-1.5 rounded-xl text-[11px] font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 transition">✓ 附带涂鸦</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: M5.3 CUSTOM SIGNAL PRESETS EDITOR (自定义快捷暗号) -->
+  <div id="signalPresetsModal" class="fixed inset-0 z-[125] hidden bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card rounded-3xl max-w-lg w-full p-5 space-y-4 max-h-[88vh] flex flex-col" style="background: var(--modal-bg);">
+      <div class="flex items-center justify-between shrink-0">
+        <div>
+          <h3 class="font-serif text-base font-bold text-[var(--text-primary)]">⚙️ 自定义双城快捷暗号</h3>
+          <p class="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">最多配置 8 个常用暗号，保存后双端自动云同步</p>
+        </div>
+        <button id="closePresetsModalBtn" type="button" aria-label="关闭暗号设置" class="text-sm font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-1">✕</button>
+      </div>
+
+      <div id="signalPresetsEditorList" class="space-y-2.5 overflow-y-auto pr-0.5 flex-1 min-h-0">
+        <!-- Populated by signal-presets-modal.js -->
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)] shrink-0">
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="addCustomPresetBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono border border-[var(--border-color)] text-[var(--accent-gold)] hover:bg-amber-500/10 disabled:opacity-40 transition">+ 新增暗号</button>
+          <button type="button" id="resetCustomPresetsBtn" class="px-2.5 py-1.5 rounded-xl text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition">恢复默认</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" id="cancelPresetsModalBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition">取消</button>
+          <button type="button" id="saveCustomPresetsBtn" class="px-4 py-1.5 rounded-xl text-[11px] font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 disabled:opacity-50 transition">保存并同步</button>
         </div>
       </div>
     </div>

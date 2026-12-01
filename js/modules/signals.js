@@ -1,23 +1,28 @@
 import { escapeHtml, showToast } from './ui.js';
+import { MOOD_PRESETS, getPartnerMeta } from '../utils/stage3-logic.js';
 import {
-  MOOD_PRESETS,
-  SIGNAL_PRESETS,
-  getPartnerMeta
-} from '../utils/stage3-logic.js';
-import {
+  DEFAULT_CUSTOM_PRESETS,
   SIGNAL_NOTE_MAX_LENGTH,
+  SIGNAL_REACTION_EMOJIS,
+  computeSchedulePresetTime,
+  mergePaginatedSignals,
+  normalizeCustomPresets,
+  normalizeReactions,
   normalizeSignalNote,
   normalizeUrgency,
   isBeijingQuietHours,
-  resolveDefaultUrgency,
   parseSignalDeepLink,
-  mergePaginatedSignals,
-  resolveSignalStats
+  resolveDefaultUrgency,
+  resolveSignalStats,
+  toggleReactionList,
+  validateDeliverAt
 } from '../utils/stage5-signal-logic.js';
+import { isoToDateTimeLocal, dateTimeLocalToIso } from '../utils/stage4-agent-logic.js';
 import { compressImageFile, formatFileSize } from '../utils/image-compressor.js';
 
 const COLLAPSED_LIMIT = 5;
 const REVEALED_SPOILERS_KEY = 'two_city_revealed_spoilers_v1';
+const VIEW_MODE_KEY = 'two_city_signal_view_v1';
 
 function loadRevealedSpoilers() {
   try {
@@ -39,6 +44,22 @@ function saveRevealedSpoilers(set) {
   }
 }
 
+function loadViewMode() {
+  try {
+    return window.localStorage.getItem(VIEW_MODE_KEY) === 'bubbles' ? 'bubbles' : 'cards';
+  } catch {
+    return 'cards';
+  }
+}
+
+function saveViewMode(mode) {
+  try {
+    window.localStorage.setItem(VIEW_MODE_KEY, mode === 'bubbles' ? 'bubbles' : 'cards');
+  } catch {
+    // Ignore storage error
+  }
+}
+
 function formatShortTime(iso) {
   if (!iso) return '刚刚';
   const d = new Date(iso);
@@ -49,7 +70,19 @@ function formatShortTime(iso) {
   return `${prefix}${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = null } = {}) {
+function formatHourMinute(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function initSignalsModule(
+  store,
+  cloud,
+  { doodle = null, onOpenPhoto = null, onOpenPresetsModal = null } = {}
+) {
   const identityBtn = document.getElementById('identityBadgeBtn');
   const syncModeBadge = document.getElementById('cloudSyncModeBadge');
   const manualSyncBtn = document.getElementById('manualCloudSyncBtn');
@@ -68,10 +101,14 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   const moodCustomNoteInput = document.getElementById('moodCustomNoteInput');
   const saveMoodBtn = document.getElementById('saveMoodBtn');
 
-  // Signal Launcher & M5.2 Bark Controls
+  // Signal Launcher & M5.2/M5.3 Composer Controls
   const signalBaseCard = document.getElementById('signalBaseCard');
   const signalComposeForm = document.getElementById('signalComposeForm');
+  const signalReplyBar = document.getElementById('signalReplyBar');
+  const signalReplyBarText = document.getElementById('signalReplyBarText');
+  const cancelSignalReplyBtn = document.getElementById('cancelSignalReplyBtn');
   const signalPresetBar = document.getElementById('signalPresetBar');
+  const openSignalPresetsBtn = document.getElementById('openSignalPresetsBtn');
   const signalNoteInput = document.getElementById('signalNoteInput');
   const sendCustomSignalBtn = document.getElementById('sendCustomSignalBtn');
   const signalCharCount = document.getElementById('signalCharCount');
@@ -79,6 +116,10 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   const signalPickImageBtn = document.getElementById('signalPickImageBtn');
   const signalDoodleBtn = document.getElementById('signalDoodleBtn');
   const signalSpoilerToggle = document.getElementById('signalSpoilerToggle');
+  const signalScheduleToggle = document.getElementById('signalScheduleToggle');
+  const signalScheduleBar = document.getElementById('signalScheduleBar');
+  const signalDeliverAtInput = document.getElementById('signalDeliverAtInput');
+  const closeScheduleBarBtn = document.getElementById('closeScheduleBarBtn');
   const signalUrgencyBar = document.getElementById('signalUrgencyBar');
   const signalModeHint = document.getElementById('signalModeHint');
   const signalAttachmentPreview = document.getElementById('signalAttachmentPreview');
@@ -87,11 +128,17 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   const signalAttachmentMeta = document.getElementById('signalAttachmentMeta');
   const removeSignalAttachmentBtn = document.getElementById('removeSignalAttachmentBtn');
 
-  // Heartbeat Wall & Pagination Controls
+  // Pending Scheduled Signals Tray
+  const signalScheduledBox = document.getElementById('signalScheduledBox');
+  const signalScheduledTitle = document.getElementById('signalScheduledTitle');
+  const signalScheduledList = document.getElementById('signalScheduledList');
+
+  // Heartbeat Wall & View/Pagination Controls
   const signalPulseStage = document.getElementById('signalPulseStage');
   const signalWeeklyEl = document.getElementById('signalWeeklyCount');
   const signalTotalEl = document.getElementById('signalTotalCount');
   const signalWallTitleEl = document.getElementById('signalWallTitle');
+  const signalViewModeBar = document.getElementById('signalViewModeBar');
   const signalFilterBar = document.getElementById('signalFilterBar');
   const signalPartnerFilters = document.getElementById('signalPartnerFilters');
   const signalSearchInput = document.getElementById('signalSearchInput');
@@ -107,13 +154,19 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   let wallExpanded = false;
   let isSendingSignal = false;
 
-  // M5.2 Composer state
+  // M5.2 & M5.3 Composer state
   let selectedUrgency = resolveDefaultUrgency();
   let spoilerMode = false;
-  let pendingAttachment = null; // { blob, mimeType, compressedSize, previewDataUrl, isDoodle }
+  let scheduleMode = false;
+  let pendingAttachment = null;
+  let replyTarget = null; // { id, from, label, note }
+  let viewMode = loadViewMode();
+  let openReactPickerId = null;
   const revealedSpoilers = loadRevealedSpoilers();
   let confirmingRecallId = null;
   let confirmRecallTimer = null;
+  let lastMarkedReadUpTo = '';
+  let markReadInFlight = false;
 
   // Pagination & Filter state
   let filterFrom = 'all';
@@ -134,6 +187,11 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
 
   const isFilterActive = () => filterFrom !== 'all' || searchQuery.length > 0;
 
+  const getActivePresets = () => {
+    const custom = store.getState().customPresets;
+    return normalizeCustomPresets(custom || DEFAULT_CUSTOM_PRESETS);
+  };
+
   const syncComposerControls = () => {
     signalUrgencyBar?.querySelectorAll('[data-urgency]').forEach((btn) => {
       const val = btn.getAttribute('data-urgency');
@@ -145,13 +203,38 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       signalSpoilerToggle.setAttribute('aria-pressed', spoilerMode ? 'true' : 'false');
     }
 
+    if (signalScheduleToggle) {
+      signalScheduleToggle.classList.toggle('active', scheduleMode);
+      signalScheduleToggle.setAttribute('aria-pressed', scheduleMode ? 'true' : 'false');
+    }
+
+    if (signalScheduleBar) {
+      signalScheduleBar.classList.toggle('hidden', !scheduleMode);
+    }
+
+    if (signalReplyBar) {
+      if (replyTarget && !scheduleMode) {
+        signalReplyBar.classList.remove('hidden');
+        const meta = getPartnerMeta(replyTarget.from);
+        if (signalReplyBarText) {
+          signalReplyBarText.textContent = `${meta.emoji} ${meta.name}：${replyTarget.note || replyTarget.label}`;
+        }
+      } else {
+        signalReplyBar.classList.add('hidden');
+      }
+    }
+
     if (sendCustomSignalBtn) {
       if (isSendingSignal) {
         sendCustomSignalBtn.setAttribute('disabled', 'true');
         sendCustomSignalBtn.textContent = pendingAttachment ? '上传中…' : '发送中…';
       } else {
         sendCustomSignalBtn.removeAttribute('disabled');
-        if (selectedUrgency === 'urgent') {
+        if (scheduleMode) {
+          sendCustomSignalBtn.textContent = '⏰ 定时投递';
+          sendCustomSignalBtn.classList.add('bg-[var(--accent-gold)]', 'text-black');
+          sendCustomSignalBtn.classList.remove('bg-rose-500', 'text-white');
+        } else if (selectedUrgency === 'urgent') {
           sendCustomSignalBtn.textContent = '🚨 呼叫TA';
           sendCustomSignalBtn.classList.remove('bg-[var(--accent-gold)]', 'text-black');
           sendCustomSignalBtn.classList.add('bg-rose-500', 'text-white');
@@ -166,15 +249,39 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     if (signalModeHint) {
       const quietHours = isBeijingQuietHours();
       if (selectedUrgency === 'urgent') {
-        signalModeHint.classList.remove('hidden', 'border-indigo-400/30', 'bg-indigo-500/10', 'text-indigo-200', 'border-amber-400/30', 'bg-amber-500/10', 'text-amber-200');
+        signalModeHint.classList.remove(
+          'hidden',
+          'border-indigo-400/30',
+          'bg-indigo-500/10',
+          'text-indigo-200',
+          'border-amber-400/30',
+          'bg-amber-500/10',
+          'text-amber-200'
+        );
         signalModeHint.classList.add('border-rose-400/35', 'bg-rose-500/10', 'text-rose-300');
         signalModeHint.textContent = '🚨 紧急呼叫：对方手机将持续响铃 30 秒（5 分钟冷却，发送后自动切回默认模式）';
       } else if (spoilerMode) {
-        signalModeHint.classList.remove('hidden', 'border-indigo-400/30', 'bg-indigo-500/10', 'text-indigo-200', 'border-rose-400/35', 'bg-rose-500/10', 'text-rose-300');
+        signalModeHint.classList.remove(
+          'hidden',
+          'border-indigo-400/30',
+          'bg-indigo-500/10',
+          'text-indigo-200',
+          'border-rose-400/35',
+          'bg-rose-500/10',
+          'text-rose-300'
+        );
         signalModeHint.classList.add('border-amber-400/30', 'bg-amber-500/10', 'text-amber-200');
         signalModeHint.textContent = '🙈 隐私盲盒已开启：对方锁屏不显示正文和图片，点进网页手动刮开才可见';
       } else if (selectedUrgency === 'quiet') {
-        signalModeHint.classList.remove('hidden', 'border-rose-400/35', 'bg-rose-500/10', 'text-rose-300', 'border-amber-400/30', 'bg-amber-500/10', 'text-amber-200');
+        signalModeHint.classList.remove(
+          'hidden',
+          'border-rose-400/35',
+          'bg-rose-500/10',
+          'text-rose-300',
+          'border-amber-400/30',
+          'bg-amber-500/10',
+          'text-amber-200'
+        );
         signalModeHint.classList.add('border-indigo-400/30', 'bg-indigo-500/10', 'text-indigo-200');
         signalModeHint.textContent = quietHours
           ? '🌙 深夜护睡时段（23:30–07:30），已默认切为「轻悄悄」静默送达不吵醒 TA'
@@ -212,6 +319,11 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     syncComposerControls();
   };
 
+  const clearReplyTarget = () => {
+    replyTarget = null;
+    syncComposerControls();
+  };
+
   const autoResizeInput = () => {
     if (!signalNoteInput) return;
     signalNoteInput.style.height = 'auto';
@@ -238,6 +350,12 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         btn.classList.toggle('active', val === filterFrom);
       });
     }
+    if (signalViewModeBar) {
+      signalViewModeBar.querySelectorAll('[data-signal-view]').forEach((btn) => {
+        const val = btn.getAttribute('data-signal-view');
+        btn.classList.toggle('active', val === viewMode);
+      });
+    }
     if (clearSignalSearchBtn) {
       clearSignalSearchBtn.classList.toggle('hidden', !searchQuery);
     }
@@ -253,6 +371,38 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     isFilterLoading = false;
     if (signalSearchInput) signalSearchInput.value = '';
     syncFilterControls();
+  };
+
+  const maybeMarkSignalsRead = async () => {
+    if (markReadInFlight) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (!cloud.isCloudConfigured() || !cloud.isPrivateUnlocked()) return;
+    const myPartner = cloud.getIdentity()?.partner;
+    if (!myPartner) return;
+
+    const signals = store.getState().signals || [];
+    const unreadPartnerSignals = signals.filter((s) => s.from !== myPartner && !s.readAt);
+    if (!unreadPartnerSignals.length) return;
+
+    const newestUnreadAt = unreadPartnerSignals[0].createdAt || '';
+    if (!newestUnreadAt || newestUnreadAt === lastMarkedReadUpTo) return;
+
+    markReadInFlight = true;
+    lastMarkedReadUpTo = newestUnreadAt;
+    try {
+      const res = await cloud.markSignalsRead(newestUnreadAt);
+      if (res?.ok && res.readAt) {
+        store.update((draft) => {
+          draft.signals = draft.signals.map((s) =>
+            s.from !== myPartner && !s.readAt ? { ...s, readAt: res.readAt } : s
+          );
+        });
+      }
+    } catch {
+      lastMarkedReadUpTo = '';
+    } finally {
+      markReadInFlight = false;
+    }
   };
 
   const updateIdentityBadge = () => {
@@ -276,7 +426,7 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       if (id) {
         const meta = getPartnerMeta(id.partner);
         const other = getPartnerMeta(id.partner === 'beijing' ? 'lyg' : 'beijing');
-        signalNoteInput.placeholder = `${meta.emoji} 以${meta.nickname}身份给${other.nickname}发一句话（支持多行/附图，最多 300 字）...`;
+        signalNoteInput.placeholder = `${meta.emoji} 以${meta.nickname}身份给${other.nickname}发一句话（支持多行/附图/定时）...`;
       } else {
         signalNoteInput.placeholder = '认领小狗/小猪后，直接输入想对 TA 说的话...';
       }
@@ -487,6 +637,42 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     }
   };
 
+  const renderReactionsStripHtml = (s, myPartner) => {
+    const list = normalizeReactions(s.reactions);
+    const grouped = new Map();
+    for (const item of list) {
+      const entry = grouped.get(item.emoji) || { emoji: item.emoji, count: 0, mine: false };
+      entry.count += 1;
+      if (myPartner && item.by === myPartner) entry.mine = true;
+      grouped.set(item.emoji, entry);
+    }
+
+    const pillsHtml = Array.from(grouped.values())
+      .map(
+        (g) => `
+        <button type="button" data-react-signal="${escapeHtml(s.id)}" data-react-emoji="${escapeHtml(g.emoji)}" class="signal-reaction-pill ${g.mine ? 'reacted' : ''}">
+          <span>${g.emoji}</span>${g.count > 1 ? `<span class="text-[10px] font-mono">${g.count}</span>` : ''}
+        </button>
+      `
+      )
+      .join('');
+
+    const pickerOpen = openReactPickerId === s.id;
+    const pickerHtml = pickerOpen
+      ? `
+      <div class="mt-1.5 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/40 border border-[var(--border-color)]">
+        ${SIGNAL_REACTION_EMOJIS.map(
+          (emo) => `
+          <button type="button" data-react-signal="${escapeHtml(s.id)}" data-react-emoji="${emo}" class="px-1 text-sm hover:scale-125 transition">${emo}</button>
+        `
+        ).join('')}
+      </div>
+    `
+      : '';
+
+    return { pillsHtml, pickerHtml };
+  };
+
   const renderSignalCardHtml = (s, myPartner) => {
     const sender = getPartnerMeta(s.from);
     const isOwn = Boolean(myPartner && myPartner === s.from);
@@ -505,6 +691,15 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       s.isSpoiler && isOwn
         ? '<span class="px-1.5 py-0.5 rounded-full text-[9px] border border-amber-400/30 bg-amber-500/10 text-amber-200">🙈 盲盒</span>'
         : '';
+
+    const replyQuoteHtml = s.replyPreview
+      ? `
+        <button type="button" data-jump-signal="${escapeHtml(s.replyPreview.id)}" class="signal-reply-quote truncate">
+          <span class="text-[var(--accent-gold)] font-mono">↩ ${escapeHtml(getPartnerMeta(s.replyPreview.from).name)}：</span>
+          <span>${escapeHtml(s.replyPreview.note || s.replyPreview.label)}</span>
+        </button>
+      `
+      : '';
 
     const contentHtml = isHiddenSpoiler
       ? `
@@ -535,15 +730,68 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         }
       `;
 
+    const { pillsHtml, pickerHtml } = renderReactionsStripHtml(s, myPartner);
+
+    const statusBadgeHtml = s.huggedBack
+      ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/25">🫂 已回抱</span>`
+      : canHugBack
+        ? `<button type="button" data-hug-signal="${escapeHtml(s.id)}" class="px-2.5 py-0.5 rounded-full text-[10px] font-mono border border-[var(--border-color)] text-[var(--accent-gold)] hover:bg-amber-500/15 transition">🫂 回抱</button>`
+        : s.readAt
+          ? `<span class="text-[10px] font-mono text-emerald-300/85">👀 已读 ${formatHourMinute(s.readAt)}</span>`
+          : '<span class="text-[10px] font-mono text-[var(--text-muted)]">已送达</span>';
+
+    const ownReadExtra =
+      isOwn && s.huggedBack && s.readAt
+        ? `<span class="text-[9px] font-mono text-emerald-300/75">👀 ${formatHourMinute(s.readAt)}</span>`
+        : '';
+
     const recallBtnHtml = isOwn
       ? confirmingRecallId === s.id
         ? `<button type="button" data-recall-signal="${escapeHtml(s.id)}" class="px-2 py-0.5 rounded-full text-[10px] font-mono border border-rose-400/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition">确认撤回?</button>`
-        : `<button type="button" data-recall-signal="${escapeHtml(s.id)}" title="撤回并清除对方手机通知栏推送" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono text-[var(--text-muted)] hover:text-rose-300 transition">撤回</button>`
+        : `<button type="button" data-recall-signal="${escapeHtml(s.id)}" title="撤回并清除对方手机通知栏推送" class="text-[10px] font-mono text-[var(--text-muted)] hover:text-rose-300 transition">撤回</button>`
       : '';
 
+    const actionBarHtml = `
+      <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${pillsHtml}
+          <button type="button" data-toggle-react-picker="${escapeHtml(s.id)}" title="贴一个轻回应表情" class="signal-reaction-pill text-[10px]">😊+</button>
+          <button type="button" data-reply-signal="${escapeHtml(s.id)}" title="引用回复这条消息" class="text-[10px] font-mono text-[var(--text-muted)] hover:text-[var(--accent-gold)] px-1 transition">↩ 回复</button>
+          ${recallBtnHtml}
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${ownReadExtra}
+          ${statusBadgeHtml}
+        </div>
+      </div>
+      ${pickerHtml}
+    `;
+
+    if (viewMode === 'bubbles') {
+      const rowAlign = isOwn ? 'justify-end' : 'justify-start';
+      const bubbleCls = isOwn ? 'signal-bubble-mine' : 'signal-bubble-partner';
+      return `
+        <div class="flex ${rowAlign}">
+          <div data-signal-card="${escapeHtml(s.id)}" class="${bubbleCls} p-3 max-w-[90%] sm:max-w-[82%] transition-colors ${highlightCls}">
+            <div class="flex items-center flex-wrap gap-1.5 text-[11px] font-mono">
+              <span>${sender.emoji}</span>
+              <span class="font-bold text-[var(--text-primary)]">${escapeHtml(sender.name)}</span>
+              <span class="px-1.5 py-0.5 rounded-full text-[10px] border border-[var(--border-subtle)] text-[var(--accent-gold)]">${s.icon} ${escapeHtml(s.label)}</span>
+              ${urgencyBadge}
+              ${spoilerSenderBadge}
+              <span class="text-[10px] text-[var(--text-muted)]">${formatShortTime(s.createdAt)}</span>
+            </div>
+            ${replyQuoteHtml}
+            ${contentHtml}
+            ${actionBarHtml}
+          </div>
+        </div>
+      `;
+    }
+
     return `
-      <div data-signal-card="${escapeHtml(s.id)}" class="p-3 rounded-xl bg-white/5 border border-[var(--border-subtle)] flex items-start justify-between gap-2.5 transition-colors ${highlightCls}">
-        <div class="flex items-start gap-2.5 min-w-0 flex-1">
+      <div data-signal-card="${escapeHtml(s.id)}" class="p-3 rounded-xl bg-white/5 border border-[var(--border-subtle)] transition-colors ${highlightCls}">
+        <div class="flex items-start gap-2.5 min-w-0">
           <span class="w-7 h-7 rounded-full border border-[var(--border-color)] bg-amber-500/10 flex items-center justify-center text-xs shrink-0">${sender.emoji}</span>
           <div class="min-w-0 flex-1">
             <div class="flex items-center flex-wrap gap-1.5 text-[11px] font-mono">
@@ -553,21 +801,46 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
               ${spoilerSenderBadge}
               <span class="text-[10px] text-[var(--text-muted)]">${formatShortTime(s.createdAt)}</span>
             </div>
+            ${replyQuoteHtml}
             ${contentHtml}
+            ${actionBarHtml}
           </div>
-        </div>
-        <div class="shrink-0 flex flex-col items-end gap-1">
-          ${
-            s.huggedBack
-              ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/25">🫂 已回抱</span>'
-              : canHugBack
-                ? `<button type="button" data-hug-signal="${escapeHtml(s.id)}" class="px-2.5 py-1 rounded-full text-[10px] font-mono border border-[var(--border-color)] text-[var(--accent-gold)] hover:bg-amber-500/15 transition">🫂 回抱</button>`
-                : '<span class="text-[10px] font-mono text-[var(--text-muted)]">已送达</span>'
-          }
-          ${recallBtnHtml}
         </div>
       </div>
     `;
+  };
+
+  const renderScheduledTray = (privateUnlocked, myPartner) => {
+    if (!signalScheduledBox || !signalScheduledList) return;
+    const list = privateUnlocked
+      ? (store.getState().scheduledSignals || []).filter(
+          (item) => item.status === 'pending' && (!myPartner || item.from === myPartner)
+        )
+      : [];
+    if (!list.length) {
+      signalScheduledBox.classList.add('hidden');
+      signalScheduledList.innerHTML = '';
+      return;
+    }
+    signalScheduledBox.classList.remove('hidden');
+    if (signalScheduledTitle) {
+      signalScheduledTitle.textContent = `⏳ 我的待投递定时纸条 (${list.length})`;
+    }
+    signalScheduledList.innerHTML = list
+      .map(
+        (item) => `
+        <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/5 border border-[var(--border-subtle)] text-[11px]">
+          <div class="min-w-0 flex-1">
+            <div class="font-mono text-[10px] text-[var(--accent-gold)]">
+              ⏰ ${formatShortTime(item.deliverAt)} 送达${item.isSpoiler ? ' · 🙈 盲盒' : ''}${item.imagePath ? ' · 📷 附图' : ''}
+            </div>
+            <p class="text-[var(--text-secondary)] truncate mt-0.5">${escapeHtml(item.note || '附图定时纸条')}</p>
+          </div>
+          <button type="button" data-cancel-scheduled="${escapeHtml(item.id)}" class="px-2 py-0.5 rounded-full text-[10px] font-mono border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-rose-300 hover:border-rose-400/40 shrink-0 transition">取消</button>
+        </div>
+      `
+      )
+      .join('');
   };
 
   const render = () => {
@@ -575,16 +848,18 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     syncComposerControls();
     syncFilterControls();
 
-    if (signalPresetBar && !signalPresetBar.dataset.rendered) {
-      signalPresetBar.dataset.rendered = '1';
-      signalPresetBar.innerHTML = SIGNAL_PRESETS.map(
-        (p) => `
+    const activePresets = getActivePresets();
+    if (signalPresetBar) {
+      signalPresetBar.innerHTML = activePresets
+        .map(
+          (p) => `
         <button type="button" data-send-signal="${escapeHtml(p.id)}" class="px-3 py-2 rounded-xl border border-[var(--border-subtle)] hover:border-[var(--accent-gold)] bg-white/5 hover:bg-amber-500/10 transition flex items-center justify-center gap-1.5 text-xs font-sans text-[var(--text-primary)] active:scale-95">
-          <span class="text-sm">${p.icon}</span>
-          <span>${escapeHtml(p.label)}</span>
+          <span class="text-sm">${escapeHtml(p.icon)}</span>
+          <span class="truncate">${escapeHtml(p.label)}</span>
         </button>
       `
-      ).join('');
+        )
+        .join('');
     }
 
     const privateUnlocked = cloud.isPrivateUnlocked();
@@ -596,6 +871,8 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     if (signalTotalEl) signalTotalEl.textContent = privateUnlocked ? `${stats.total} 次` : '-- 次';
 
     const myPartner = cloud.getIdentity()?.partner || null;
+    renderScheduledTray(privateUnlocked, myPartner);
+
     const filtering = wallExpanded && isFilterActive();
 
     if (toggleWallBtn) {
@@ -611,6 +888,10 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
 
     if (signalFilterBar) {
       signalFilterBar.classList.toggle('hidden', !privateUnlocked || !wallExpanded);
+    }
+
+    if (signalViewModeBar) {
+      signalViewModeBar.classList.toggle('hidden', !privateUnlocked);
     }
 
     if (signalWallEl) {
@@ -706,6 +987,10 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         signalPaginationBar.innerHTML = '';
       }
     }
+
+    if (privateUnlocked) {
+      maybeMarkSignalsRead();
+    }
   };
 
   const highlightSignalCard = (sid) => {
@@ -722,6 +1007,37 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       highlightedSid = null;
       if (targetEl) targetEl.classList.remove('signal-highlight-flash');
     }, 2600);
+  };
+
+  const jumpToSignalById = async (sid) => {
+    if (!sid) return;
+    if (isFilterActive()) resetFilterState();
+    let currentSignals = store.getState().signals || [];
+    let foundIdx = currentSignals.findIndex((s) => s.id === sid);
+    if (foundIdx === -1 && cloud.isCloudConfigured()) {
+      try {
+        const res = await cloud.fetchSignalsPage({ sid });
+        const matched = Array.isArray(res?.signals) ? res.signals : [];
+        if (matched.length > 0) {
+          cloud.hasPaginatedHistory = true;
+          store.update((draft) => {
+            draft.signals = mergePaginatedSignals(draft.signals, matched);
+          });
+          currentSignals = store.getState().signals || [];
+          foundIdx = currentSignals.findIndex((s) => s.id === sid);
+        }
+      } catch {
+        // Ignore lookup error
+      }
+    }
+    if (foundIdx === -1) {
+      showToast('原消息可能已被撤回或找不到啦~');
+      return;
+    }
+    if (foundIdx >= COLLAPSED_LIMIT) {
+      wallExpanded = true;
+    }
+    highlightSignalCard(sid);
   };
 
   const handleDeepLink = async (hashStr = window.location.hash) => {
@@ -751,32 +1067,13 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         await cloud.syncFromCloud();
         currentSignals = store.getState().signals || [];
         foundIdx = currentSignals.findIndex((s) => s.id === sid);
-
-        if (foundIdx === -1) {
-          try {
-            const res = await cloud.fetchSignalsPage({ sid });
-            const matched = Array.isArray(res?.signals) ? res.signals : [];
-            if (matched.length > 0) {
-              cloud.hasPaginatedHistory = true;
-              store.update((draft) => {
-                draft.signals = mergePaginatedSignals(draft.signals, matched);
-              });
-              currentSignals = store.getState().signals || [];
-              foundIdx = currentSignals.findIndex((s) => s.id === sid);
-            }
-          } catch {
-            // Non-fatal: still scroll to signal hub & focus compose box
-          }
-        }
       }
 
-      if (foundIdx >= COLLAPSED_LIMIT) {
-        wallExpanded = true;
-      }
-      if (foundIdx !== -1) {
-        highlightSignalCard(sid);
+      if (foundIdx === -1) {
+        await jumpToSignalById(sid);
       } else {
-        render();
+        if (foundIdx >= COLLAPSED_LIMIT) wallExpanded = true;
+        highlightSignalCard(sid);
       }
     }
 
@@ -832,7 +1129,10 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   claimLogoutBtn?.addEventListener('click', () => {
     wallExpanded = false;
     pendingDeepLink = null;
+    lastMarkedReadUpTo = '';
+    scheduleMode = false;
     clearPendingAttachment();
+    clearReplyTarget();
     resetFilterState();
     cloud.logout({ clearPrivate: true });
     closeClaimModal();
@@ -899,7 +1199,10 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     }
   });
 
-  // M5.2 Composer Controls bindings
+  // M5.2 & M5.3 Composer Controls bindings
+  cancelSignalReplyBtn?.addEventListener('click', clearReplyTarget);
+  openSignalPresetsBtn?.addEventListener('click', () => onOpenPresetsModal?.());
+
   signalUrgencyBar?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-urgency]');
     if (!btn) return;
@@ -910,6 +1213,29 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   signalSpoilerToggle?.addEventListener('click', () => {
     spoilerMode = !spoilerMode;
     syncComposerControls();
+  });
+
+  signalScheduleToggle?.addEventListener('click', () => {
+    scheduleMode = !scheduleMode;
+    if (scheduleMode && signalDeliverAtInput && !signalDeliverAtInput.value) {
+      signalDeliverAtInput.value = isoToDateTimeLocal(computeSchedulePresetTime('30m'));
+    }
+    syncComposerControls();
+  });
+
+  closeScheduleBarBtn?.addEventListener('click', () => {
+    scheduleMode = false;
+    syncComposerControls();
+  });
+
+  signalScheduleBar?.addEventListener('click', (e) => {
+    const presetBtn = e.target.closest('[data-schedule-preset]');
+    if (!presetBtn) return;
+    const key = presetBtn.getAttribute('data-schedule-preset');
+    const targetIso = computeSchedulePresetTime(key);
+    if (signalDeliverAtInput) {
+      signalDeliverAtInput.value = isoToDateTimeLocal(targetIso);
+    }
   });
 
   signalPickImageBtn?.addEventListener('click', () => {
@@ -944,17 +1270,13 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
 
   removeSignalAttachmentBtn?.addEventListener('click', clearPendingAttachment);
 
-  // Dispatch signal (text + optional image/doodle + urgency + spoiler)
-  const dispatchSignal = (preset, customNote) => {
+  // Dispatch signal or scheduled note
+  const dispatchSignal = (preset, customNote, { overrideUrgency = null } = {}) => {
     requireIdentity(async (partner) => {
       if (isSendingSignal) return;
-      if (Date.now() - lastLocalPokeAt < 5000) {
-        showToast('电波正在飞行中，稍等 5 秒再发~');
-        return;
-      }
 
       const attachmentSnapshot = pendingAttachment;
-      const urgencyToSend = selectedUrgency;
+      const urgencyToSend = overrideUrgency || selectedUrgency;
       const spoilerToSend = spoilerMode;
       const rawInput = normalizeSignalNote(customNote || '', SIGNAL_NOTE_MAX_LENGTH);
       const fallbackImageNote = attachmentSnapshot
@@ -964,6 +1286,86 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         : preset.defaultNote;
       const noteText = rawInput || fallbackImageNote;
 
+      // Branch A: Schedule for later delivery
+      if (scheduleMode) {
+        const localVal = signalDeliverAtInput?.value || '';
+        const deliverIso = dateTimeLocalToIso(localVal);
+        const check = validateDeliverAt(deliverIso);
+        if (!check.ok) {
+          showToast(check.error, 'error');
+          return;
+        }
+
+        isSendingSignal = true;
+        syncComposerControls();
+        let uploadedImagePath = '';
+        try {
+          if (attachmentSnapshot && cloud.isCloudConfigured()) {
+            const uploadRes = await cloud.uploadSignalImage({
+              blob: attachmentSnapshot.blob,
+              mimeType: attachmentSnapshot.mimeType
+            });
+            uploadedImagePath = uploadRes?.storagePath || '';
+          }
+
+          const scheduledPayload = {
+            id: `sch_${Date.now()}`,
+            presetId: preset.id,
+            icon: '⏰',
+            label: preset.id === 'custom' ? '定时纸条' : preset.label,
+            note: noteText,
+            urgency: urgencyToSend,
+            imagePath: uploadedImagePath,
+            isSpoiler: spoilerToSend,
+            deliverAt: check.iso
+          };
+
+          const res = await cloud.scheduleSignal(scheduledPayload);
+          const itemToStore = res?.scheduled || {
+            ...scheduledPayload,
+            from: partner,
+            imageUrl: attachmentSnapshot?.previewDataUrl || '',
+            status: 'pending',
+            createdAt: new Date().toISOString()
+          };
+          store.update((draft) => {
+            draft.scheduledSignals = [...(draft.scheduledSignals || []), itemToStore].sort(
+              (a, b) => Date.parse(a.deliverAt) - Date.parse(b.deliverAt)
+            );
+          });
+
+          if (signalNoteInput) {
+            signalNoteInput.value = '';
+            autoResizeInput();
+          }
+          pendingAttachment = null;
+          if (signalImageInput) signalImageInput.value = '';
+          scheduleMode = false;
+          spoilerMode = false;
+          if (urgencyToSend === 'urgent') selectedUrgency = resolveDefaultUrgency();
+
+          showToast(
+            res?.localOnly
+              ? `已安排定时纸条（本地预览，${formatShortTime(check.iso)}）`
+              : `⏰ 定时纸条已排期：将在 ${formatShortTime(check.iso)} 准时推达对方 iPhone！`,
+            'success'
+          );
+        } catch (err) {
+          showToast(err?.message || '定时纸条设定失败，请稍后重试', 'error');
+        } finally {
+          isSendingSignal = false;
+          syncComposerControls();
+        }
+        return;
+      }
+
+      // Branch B: Immediate delivery
+      if (Date.now() - lastLocalPokeAt < 5000) {
+        showToast('电波正在飞行中，稍等 5 秒再发~');
+        return;
+      }
+
+      const replySnapshot = replyTarget ? { ...replyTarget } : null;
       isSendingSignal = true;
       syncComposerControls();
 
@@ -997,6 +1399,10 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         imagePath: uploadedImagePath,
         imageUrl: attachmentSnapshot?.previewDataUrl || '',
         isSpoiler: spoilerToSend,
+        replyToId: replySnapshot?.id || null,
+        replyPreview: replySnapshot,
+        reactions: [],
+        readAt: null,
         createdAt: new Date().toISOString(),
         huggedBack: false
       };
@@ -1017,6 +1423,7 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
         autoResizeInput();
       }
       pendingAttachment = null;
+      replyTarget = null;
       if (signalImageInput) signalImageInput.value = '';
       if (urgencyToSend === 'urgent') {
         selectedUrgency = resolveDefaultUrgency();
@@ -1024,7 +1431,7 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       if (spoilerToSend) {
         spoilerMode = false;
       }
-      triggerPulseEffect(partner, preset.id === 'custom' ? '悄悄话' : preset.label);
+      triggerPulseEffect(partner, replySnapshot ? '回复悄悄话' : preset.id === 'custom' ? '悄悄话' : preset.label);
 
       try {
         const res = await cloud.pushSignal({
@@ -1036,14 +1443,20 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
           sound: signal.sound,
           urgency: signal.urgency,
           imagePath: signal.imagePath,
-          isSpoiler: signal.isSpoiler
+          isSpoiler: signal.isSpoiler,
+          replyToId: signal.replyToId || undefined
         });
 
-        // Replace local DataURL preview with signed URL if server returned one
-        if (res?.signal?.imageUrl) {
+        if (res?.signal) {
           store.update((draft) => {
             draft.signals = draft.signals.map((s) =>
-              s.id === signal.id ? { ...s, imageUrl: res.signal.imageUrl } : s
+              s.id === signal.id
+                ? {
+                    ...s,
+                    imageUrl: res.signal.imageUrl || s.imageUrl,
+                    replyPreview: res.signal.replyPreview || s.replyPreview
+                  }
+                : s
             );
           });
         }
@@ -1064,13 +1477,14 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
                   ? '🙈 隐私盲盒已推送，对方锁屏隐藏正文需进站刮开！'
                   : uploadedImagePath
                     ? '📷 附图消息已送达，对方锁屏下拉可直接看大图！'
-                    : '已发送给对方，对方 iPhone 锁屏即将响起 Bark 提醒！';
+                    : replySnapshot
+                      ? '↩ 回复已送达对方 iPhone 锁屏！'
+                      : '已发送给对方，对方 iPhone 锁屏即将响起 Bark 提醒！';
           showToast(tip, 'success');
         } else {
           showToast(`已同步到心跳墙（对方 Bark 未送达：${res.push?.reason || res.push?.status || '未配置'}）`, 'error');
         }
       } catch (err) {
-        // Roll back optimistic signal so ghost messages never linger on failure (e.g. 429)
         store.update((draft) => {
           draft.signals = draft.signals.filter((s) => s.id !== signal.id);
           if (draft.signalStats) {
@@ -1085,9 +1499,8 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
           signalNoteInput.value = rawInput;
           autoResizeInput();
         }
-        if (attachmentSnapshot) {
-          pendingAttachment = attachmentSnapshot;
-        }
+        if (attachmentSnapshot) pendingAttachment = attachmentSnapshot;
+        if (replySnapshot) replyTarget = replySnapshot;
         selectedUrgency = urgencyToSend;
         spoilerMode = spoilerToSend;
         showToast(err?.message || '云端发送失败，请稍后重试', 'error');
@@ -1122,6 +1535,16 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       : '悄悄话';
     const icon = pendingAttachment ? (pendingAttachment.isDoodle ? '🎨' : '📷') : '💬';
     dispatchSignal({ id: 'custom', icon, label, defaultNote: text, sound: 'bell' }, text);
+  });
+
+  signalViewModeBar?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-signal-view]');
+    if (!btn) return;
+    const nextView = btn.getAttribute('data-signal-view') === 'bubbles' ? 'bubbles' : 'cards';
+    if (nextView === viewMode) return;
+    viewMode = nextView;
+    saveViewMode(viewMode);
+    render();
   });
 
   toggleWallBtn?.addEventListener('click', () => {
@@ -1173,13 +1596,126 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
     const btn = e.target.closest('[data-send-signal]');
     if (!btn) return;
     const presetId = btn.getAttribute('data-send-signal');
-    const preset = SIGNAL_PRESETS.find((p) => p.id === presetId) || SIGNAL_PRESETS[0];
-    dispatchSignal(preset, signalNoteInput?.value || '');
+    const activePresets = getActivePresets();
+    const preset = activePresets.find((p) => p.id === presetId) || activePresets[0];
+    const presetUrgency = preset.urgency && preset.urgency !== 'normal' ? preset.urgency : null;
+    dispatchSignal(preset, signalNoteInput?.value || '', { overrideUrgency: presetUrgency });
+  });
+
+  signalScheduledList?.addEventListener('click', (e) => {
+    const cancelBtn = e.target.closest('[data-cancel-scheduled]');
+    if (!cancelBtn) return;
+    const schId = cancelBtn.getAttribute('data-cancel-scheduled');
+    if (!schId) return;
+    requireIdentity(async () => {
+      const prev = [...(store.getState().scheduledSignals || [])];
+      store.update((draft) => {
+        draft.scheduledSignals = (draft.scheduledSignals || []).filter((item) => item.id !== schId);
+      });
+      try {
+        await cloud.cancelScheduledSignal(schId);
+        showToast('已取消该条定时纸条投递');
+      } catch (err) {
+        store.update((draft) => {
+          draft.scheduledSignals = prev;
+        });
+        showToast(err?.message || '取消失败，请稍后重试', 'error');
+      }
+    });
   });
 
   signalWallEl?.addEventListener('click', (e) => {
     if (e.target.closest('[data-unlock-private]')) {
       openClaimModal(null);
+      return;
+    }
+
+    // Jump to quoted original signal
+    const jumpBtn = e.target.closest('[data-jump-signal]');
+    if (jumpBtn) {
+      const targetSid = jumpBtn.getAttribute('data-jump-signal');
+      if (targetSid) jumpToSignalById(targetSid);
+      return;
+    }
+
+    // Start replying to a signal
+    const replyBtn = e.target.closest('[data-reply-signal]');
+    if (replyBtn) {
+      const sid = replyBtn.getAttribute('data-reply-signal');
+      const target =
+        (store.getState().signals || []).find((s) => s.id === sid) ||
+        filteredSignals.find((s) => s.id === sid);
+      if (target) {
+        scheduleMode = false;
+        replyTarget = {
+          id: target.id,
+          from: target.from,
+          label: target.label,
+          note: target.isSpoiler ? '🔒 隐私盲盒纸条' : String(target.note || '').slice(0, 60)
+        };
+        syncComposerControls();
+        signalNoteInput?.focus();
+      }
+      return;
+    }
+
+    // Toggle inline 6-emoji reaction picker
+    const pickerToggle = e.target.closest('[data-toggle-react-picker]');
+    if (pickerToggle) {
+      const sid = pickerToggle.getAttribute('data-toggle-react-picker');
+      openReactPickerId = openReactPickerId === sid ? null : sid;
+      render();
+      return;
+    }
+
+    // Tap a reaction emoji (toggle on/off)
+    const reactBtn = e.target.closest('[data-react-signal]');
+    if (reactBtn) {
+      const sid = reactBtn.getAttribute('data-react-signal');
+      const emoji = reactBtn.getAttribute('data-react-emoji');
+      if (!sid || !emoji) return;
+      openReactPickerId = null;
+
+      requireIdentity(async (partner) => {
+        const target =
+          (store.getState().signals || []).find((s) => s.id === sid) ||
+          filteredSignals.find((s) => s.id === sid);
+        if (!target) return;
+
+        const prevReactions = normalizeReactions(target.reactions);
+        const prevHugged = Boolean(target.huggedBack);
+        const optimistic = toggleReactionList(prevReactions, emoji, partner);
+        const nextHugged =
+          prevHugged || optimistic.reactions.some((r) => r.emoji === '🫂' && r.by !== target.from);
+
+        const applyUpdate = (reactions, huggedBack) => {
+          store.update((draft) => {
+            draft.signals = draft.signals.map((s) =>
+              s.id === sid ? { ...s, reactions, huggedBack } : s
+            );
+          });
+          if (filteredSignals.length) {
+            filteredSignals = filteredSignals.map((s) =>
+              s.id === sid ? { ...s, reactions, huggedBack } : s
+            );
+            render();
+          }
+        };
+
+        applyUpdate(optimistic.reactions, nextHugged);
+        try {
+          const res = await cloud.reactToSignal(sid, emoji);
+          if (res?.reactions) {
+            applyUpdate(res.reactions, Boolean(res.huggedBack));
+          }
+          if (optimistic.added) {
+            showToast(res?.localOnly ? `已贴上 ${emoji}` : `已回应 ${emoji} 并轻提示对方`);
+          }
+        } catch (err) {
+          applyUpdate(prevReactions, prevHugged);
+          showToast(err?.message || '表情回应同步失败，请稍后重试', 'error');
+        }
+      });
       return;
     }
 
@@ -1238,7 +1774,8 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
 
       requireIdentity(async (partner) => {
         const snapshotSignals = store.getState().signals || [];
-        const target = snapshotSignals.find((s) => s.id === sid) || filteredSignals.find((s) => s.id === sid);
+        const target =
+          snapshotSignals.find((s) => s.id === sid) || filteredSignals.find((s) => s.id === sid);
         if (target && target.from !== partner) {
           showToast('只能撤回自己发出的消息哦~');
           return;
@@ -1279,7 +1816,6 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
             showToast('已从双城心跳墙撤回该条消息 ✨', 'success');
           }
         } catch (err) {
-          // Restore on failure
           if (target) {
             store.update((draft) => {
               draft.signals = mergePaginatedSignals(draft.signals, [target]);
@@ -1331,6 +1867,14 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
       }
     });
   });
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        maybeMarkSignalsRead();
+      }
+    });
+  }
 
   cloud.onStatusChange(updateIdentityBadge);
   autoResizeInput();

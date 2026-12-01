@@ -1,4 +1,4 @@
-const CACHE_NAME = 'two-city-memories-v5-m52-bark-r1';
+const CACHE_NAME = 'two-city-memories-v5-m53-chat-r1';
 
 const CORE_ASSETS = [
   './',
@@ -34,6 +34,7 @@ const CORE_ASSETS = [
   './js/modules/couple.js',
   './js/modules/signals.js',
   './js/modules/doodle.js',
+  './js/modules/signal-presets-modal.js',
   './js/modules/capsules.js',
   './js/modules/assistant.js',
   './js/modules/tickets.js',

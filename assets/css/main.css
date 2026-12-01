@@ -745,3 +745,90 @@ body {
   background: linear-gradient(135deg, rgba(212, 175, 55, 0.22), rgba(255, 255, 255, 0.08));
   transform: translateY(-1px);
 }
+
+/* =====================================================================
+   Stage 5 M5.3: Bubble Chat View, Reply Quotes & Tapback Reactions
+   ===================================================================== */
+
+.signal-view-chip {
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  color: var(--text-muted);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.signal-view-chip.active {
+  background: rgba(212, 175, 55, 0.18);
+  color: var(--accent-gold);
+  font-weight: 600;
+}
+
+[data-theme="light"] .signal-view-chip.active {
+  color: #8a6200;
+}
+
+.signal-bubble-mine {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.18), rgba(212, 175, 55, 0.08));
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  border-radius: 1rem 0.35rem 1rem 1rem;
+}
+
+[data-theme="light"] .signal-bubble-mine {
+  background: linear-gradient(135deg, rgba(166, 124, 0, 0.14), rgba(166, 124, 0, 0.06));
+}
+
+.signal-bubble-partner {
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.35rem 1rem 1rem 1rem;
+}
+
+[data-theme="light"] .signal-bubble-partner {
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.signal-reply-quote {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 0.3rem 0.55rem;
+  margin-top: 0.35rem;
+  border-left: 2px solid var(--accent-gold);
+  border-radius: 0 0.5rem 0.5rem 0;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: background 0.2s ease;
+  cursor: pointer;
+}
+
+.signal-reply-quote:hover {
+  background: rgba(212, 175, 55, 0.1);
+  color: var(--text-secondary);
+}
+
+.signal-reaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  transition: all 0.18s ease;
+  cursor: pointer;
+}
+
+.signal-reaction-pill:hover {
+  border-color: var(--border-color);
+  transform: scale(1.05);
+}
+
+.signal-reaction-pill.reacted {
+  border-color: var(--accent-gold);
+  background: rgba(212, 175, 55, 0.16);
+  color: var(--accent-gold);
+}
