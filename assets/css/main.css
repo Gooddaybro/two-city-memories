@@ -654,3 +654,94 @@ body {
 .signal-highlight-flash {
   animation: signalHighlightPulse 1.2s ease-out 2;
 }
+
+/* =====================================================================
+   Stage 5 M5.2: Bark Controls, Urgency Chips & Spoiler Frosted Veil
+   ===================================================================== */
+
+.signal-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.28rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.signal-tool-chip:hover {
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.signal-tool-chip.active {
+  border-color: var(--accent-gold);
+  background: rgba(212, 175, 55, 0.16);
+  color: var(--accent-gold);
+  font-weight: 600;
+}
+
+.signal-urgency-chip {
+  padding: 0.22rem 0.56rem;
+  border-radius: 999px;
+  color: var(--text-muted);
+  transition: all 0.2s ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.signal-urgency-chip:hover {
+  color: var(--text-primary);
+}
+
+.signal-urgency-chip.active[data-urgency="quiet"] {
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+  font-weight: 600;
+}
+
+.signal-urgency-chip.active[data-urgency="normal"] {
+  background: rgba(212, 175, 55, 0.18);
+  color: var(--accent-gold);
+  font-weight: 600;
+}
+
+.signal-urgency-chip.active[data-urgency="urgent"] {
+  background: rgba(244, 63, 94, 0.22);
+  color: #fda4af;
+  font-weight: 600;
+}
+
+[data-theme="light"] .signal-urgency-chip.active[data-urgency="quiet"] {
+  color: #4338ca;
+}
+
+[data-theme="light"] .signal-urgency-chip.active[data-urgency="normal"] {
+  color: #8a6200;
+}
+
+[data-theme="light"] .signal-urgency-chip.active[data-urgency="urgent"] {
+  color: #be123c;
+}
+
+.signal-spoiler-veil {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.48rem 0.82rem;
+  border-radius: 0.75rem;
+  border: 1px dashed rgba(212, 175, 55, 0.55);
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.14), rgba(255, 255, 255, 0.04));
+  color: var(--accent-gold);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.signal-spoiler-veil:hover {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.22), rgba(255, 255, 255, 0.08));
+  transform: translateY(-1px);
+}

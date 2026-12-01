@@ -208,21 +208,60 @@
           </div>
         </div>
 
-        <!-- Free-text Message Bar with Dedicated Send Button (Multiline up to 300 chars) -->
-        <form id="signalComposeForm" class="space-y-1">
-          <div class="flex items-end gap-2">
-            <textarea
-              id="signalNoteInput"
-              rows="1"
-              maxlength="300"
-              placeholder="认领小狗/小猪后，直接输入想对 TA 说的话..."
-              class="app-input signal-note-textarea flex-grow rounded-xl px-3.5 py-2.5 text-xs sm:text-sm min-w-0 resize-none leading-relaxed"
-            ></textarea>
-            <button id="sendCustomSignalBtn" type="submit" class="touch-target px-4 py-2.5 rounded-xl bg-[var(--accent-gold)] text-black font-mono text-xs font-bold hover:opacity-90 active:scale-95 transition shrink-0">
-              发送 ✈
-            </button>
+        <!-- Free-text Message Bar with Dedicated Send Button (Multiline up to 300 chars + M5.2 Bark Controls) -->
+        <form id="signalComposeForm" class="space-y-2">
+          <div class="space-y-1">
+            <div class="flex items-end gap-2">
+              <textarea
+                id="signalNoteInput"
+                rows="1"
+                maxlength="300"
+                placeholder="认领小狗/小猪后，直接输入想对 TA 说的话..."
+                class="app-input signal-note-textarea flex-grow rounded-xl px-3.5 py-2.5 text-xs sm:text-sm min-w-0 resize-none leading-relaxed"
+              ></textarea>
+              <button id="sendCustomSignalBtn" type="submit" class="touch-target px-4 py-2.5 rounded-xl bg-[var(--accent-gold)] text-black font-mono text-xs font-bold hover:opacity-90 active:scale-95 transition shrink-0">
+                发送 ✈
+              </button>
+            </div>
+            <div id="signalCharCount" class="hidden text-right text-[10px] font-mono text-[var(--text-muted)] pr-1">0/300</div>
           </div>
-          <div id="signalCharCount" class="hidden text-right text-[10px] font-mono text-[var(--text-muted)] pr-1">0/300</div>
+
+          <!-- M5.2 Compact Bark Controls: Attachment / Doodle / Spoiler / Urgency -->
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+            <div class="flex items-center flex-wrap gap-1.5">
+              <input type="file" id="signalImageInput" accept="image/*" class="hidden">
+              <button type="button" id="signalPickImageBtn" title="附带随手拍，对方锁屏可直接看大图" class="signal-tool-chip">
+                <span>📷</span><span>随手拍</span>
+              </button>
+              <button type="button" id="signalDoodleBtn" title="手绘涂鸦发给对方锁屏" class="signal-tool-chip">
+                <span>🎨</span><span>涂鸦</span>
+              </button>
+              <button type="button" id="signalSpoilerToggle" aria-pressed="false" title="锁屏隐藏正文和图片，防实验室/旁人偷看" class="signal-tool-chip">
+                <span>🙈</span><span>隐私盲盒</span>
+              </button>
+            </div>
+
+            <div id="signalUrgencyBar" class="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/5 border border-[var(--border-subtle)]" role="radiogroup" aria-label="Bark 打扰强度">
+              <button type="button" data-urgency="quiet" title="静默送达，不亮屏不响铃" class="signal-urgency-chip">🌙 轻悄悄</button>
+              <button type="button" data-urgency="normal" title="正常推送，突破定时摘要" class="signal-urgency-chip active">💌 普通</button>
+              <button type="button" data-urgency="urgent" title="持续响铃 30 秒，5 分钟冷却" class="signal-urgency-chip">🚨 呼叫TA</button>
+            </div>
+          </div>
+
+          <!-- Dynamic Quiet-Hours / Urgent / Spoiler Hint Strip -->
+          <p id="signalModeHint" class="hidden text-[10px] font-mono leading-relaxed px-2.5 py-1.5 rounded-xl border"></p>
+
+          <!-- Pending Photo / Doodle Attachment Preview -->
+          <div id="signalAttachmentPreview" class="hidden flex items-center justify-between gap-3 p-2 rounded-xl bg-white/5 border border-[var(--border-color)]">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <img id="signalAttachmentThumb" src="" alt="待发送附图预览" class="w-11 h-11 rounded-lg object-cover border border-[var(--border-subtle)] shrink-0">
+              <div class="min-w-0 text-left">
+                <div id="signalAttachmentLabel" class="text-[11px] font-sans font-medium text-[var(--text-primary)] truncate">📷 随手拍已就绪</div>
+                <div id="signalAttachmentMeta" class="text-[10px] font-mono text-[var(--text-muted)] truncate">对方 iPhone 锁屏下拉可直接看大图</div>
+              </div>
+            </div>
+            <button type="button" id="removeSignalAttachmentBtn" aria-label="移除附图" class="px-2 py-1 rounded-lg text-xs font-mono text-[var(--text-muted)] hover:text-rose-400 transition shrink-0">✕</button>
+          </div>
         </form>
 
         <!-- 4 Compact Quick-Poke Pills -->
@@ -1277,6 +1316,53 @@
         </form>
       </div>
     </section>
+  </div>
+
+  <!-- MODAL: M5.2 QUICK DOODLE CANVAS (双城小涂鸦) -->
+  <div id="doodleModal" class="fixed inset-0 z-[125] hidden bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card rounded-3xl max-w-sm w-full p-5 space-y-4" style="background: var(--modal-bg);">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="font-serif text-base font-bold text-[var(--text-primary)]">🎨 画一张小涂鸦送给 TA</h3>
+          <p class="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">发出去后对方 iPhone 锁屏下拉直接能看到</p>
+        </div>
+        <button id="closeDoodleModalBtn" type="button" aria-label="关闭涂鸦板" class="text-sm font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-1">✕</button>
+      </div>
+
+      <div class="flex justify-center">
+        <canvas
+          id="doodleCanvas"
+          width="600"
+          height="600"
+          class="w-[280px] h-[280px] sm:w-[300px] sm:h-[300px] rounded-2xl border border-[var(--border-color)] cursor-crosshair shadow-inner"
+          style="touch-action: none; background: #111726;"
+        ></canvas>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <div id="doodleColorBar" class="flex items-center gap-2">
+          <button type="button" data-doodle-color="#E5C185" aria-label="暖金色" class="w-6 h-6 rounded-full transition" style="background:#E5C185;"></button>
+          <button type="button" data-doodle-color="#FB7185" aria-label="莓粉色" class="w-6 h-6 rounded-full transition" style="background:#FB7185;"></button>
+          <button type="button" data-doodle-color="#38BDF8" aria-label="海蓝色" class="w-6 h-6 rounded-full transition" style="background:#38BDF8;"></button>
+          <button type="button" data-doodle-color="#F8FAFC" aria-label="纯白色" class="w-6 h-6 rounded-full border border-white/30 transition" style="background:#F8FAFC;"></button>
+        </div>
+        <div id="doodleSizeBar" class="flex items-center gap-1.5 text-[10px] font-mono">
+          <button type="button" data-doodle-size="6" class="signal-filter-chip">细笔</button>
+          <button type="button" data-doodle-size="14" class="signal-filter-chip">粗笔</button>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="doodleUndoBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-color)] disabled:opacity-40 transition">↩ 撤销</button>
+          <button type="button" id="doodleClearBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-rose-400 transition">清空</button>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" id="cancelDoodleModalBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition">取消</button>
+          <button type="button" id="confirmDoodleBtn" class="px-4 py-1.5 rounded-xl text-[11px] font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 transition">✓ 附带涂鸦</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="./js/modules/entrance.js?v=5"></script>

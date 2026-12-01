@@ -17,6 +17,7 @@ import { initGalleryModule } from './modules/gallery.js';
 import { initWishlistModule } from './modules/wishlist.js';
 import { initLettersModule } from './modules/letters.js';
 import { initSignalsModule } from './modules/signals.js';
+import { initDoodleModule } from './modules/doodle.js';
 import { initCapsulesModule } from './modules/capsules.js';
 import { initAssistantModule } from './modules/assistant.js';
 import { initScrollReveal } from './modules/effects.js';
@@ -64,7 +65,12 @@ function bootstrap() {
   initMobileBottomNav();
   initScrollReveal();
 
-  const signals = initSignalsModule(store, cloud);
+  const doodle = initDoodleModule();
+  let gallery = null;
+  const signals = initSignalsModule(store, cloud, {
+    doodle,
+    onOpenPhoto: (photo) => gallery?.openLightbox(photo, [photo])
+  });
   const counters = initCountersModule(store, cloud, {
     requireIdentity: signals.requireIdentity
   });
@@ -76,7 +82,7 @@ function bootstrap() {
     onOpenClaimModal: openClaim
   });
   const tickets = initTicketsModule(store);
-  const gallery = initGalleryModule(store, cloud, {
+  gallery = initGalleryModule(store, cloud, {
     requireIdentity: signals.requireIdentity,
     onOpenClaimModal: openClaim
   });
@@ -143,6 +149,7 @@ function bootstrap() {
     counters.closeModal();
     couple.closeModals();
     signals.closeModals();
+    doodle.close();
     capsules.closeModals();
     tickets.closeModal();
     gallery.closeLightbox();

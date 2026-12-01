@@ -1,4 +1,4 @@
-const CACHE_NAME = 'two-city-memories-v5-m51-signals-r1';
+const CACHE_NAME = 'two-city-memories-v5-m52-bark-r1';
 
 const CORE_ASSETS = [
   './',
@@ -14,6 +14,8 @@ const CORE_ASSETS = [
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/apple-touch-icon.png',
+  './assets/icons/avatar-dog.png',
+  './assets/icons/avatar-pig.png',
   './data/defaults.js',
   './data/cloud-config.js',
   './js/schema.js',
@@ -31,6 +33,7 @@ const CORE_ASSETS = [
   './js/modules/map.js',
   './js/modules/couple.js',
   './js/modules/signals.js',
+  './js/modules/doodle.js',
   './js/modules/capsules.js',
   './js/modules/assistant.js',
   './js/modules/tickets.js',
