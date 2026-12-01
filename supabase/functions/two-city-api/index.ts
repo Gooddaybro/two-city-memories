@@ -1,13 +1,21 @@
 // Supabase Edge Function: two-city-api
-// 统一网关：双人口令认领与防爆破、鉴权云端同步、心愿/心情/来信/心跳墙双向同步、分页历史、时光胶囊服务端防偷看、双 iPhone Bark APNs 深链推送
-import { sendBarkPush } from './bark.ts';
+// 统一网关：双人口令认领与防爆破、鉴权云端同步、心愿/心情/来信/心跳墙双向同步、分页历史、时光胶囊服务端防偷看、双 iPhone Bark V2 推送与撤回
+import {
+  extractCopyableFromText,
+  sendBarkPush,
+  sendBarkRecall,
+  type SignalUrgency
+} from './bark.ts';
 import {
   SIGNAL_NOTE_MAX_LEN,
   SIGNAL_PAGE_DEFAULT_LIMIT,
+  SIGNAL_URGENT_COOLDOWN_MS,
   buildSignalsCountPath,
   buildSignalsQueryPath,
   clampSignalsLimit,
+  isMissingColumnError,
   mapSignalRow,
+  normalizeUrgencyValue,
   parseContentRangeTotal
 } from './signals.ts';
 
@@ -28,6 +36,7 @@ const CRON_SECRET = (Deno.env.get('CRON_SECRET') || '').trim();
 const COUPLE_START_DATE = '2026-08-08';
 const PHOTO_BUCKET = 'couple-photos';
 const PHOTO_SIGNED_TTL_SEC = 3600; // 1 hour signed view URLs
+const SIGNAL_IMAGE_BARK_TTL_SEC = 86400; // 24 hour signed image URLs for Bark rich notifications
 
 const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 const TOKEN_REFRESH_THRESHOLD_MS = 30 * 24 * 60 * 60 * 1000; // Silent refresh within last 30 days
@@ -104,9 +113,9 @@ function getBarkKeys(): Record<string, string> {
   };
 }
 
-const PARTNER_NAMES: Record<string, { name: string; nick: string; emoji: string }> = {
-  beijing: { name: '许金阳', nick: '小狗', emoji: '🐶' },
-  lyg: { name: '渐姝君', nick: '小猪', emoji: '🐷' }
+const PARTNER_NAMES: Record<string, { name: string; nick: string; emoji: string; city: string }> = {
+  beijing: { name: '许金阳', nick: '小狗', emoji: '🐶', city: '北京' },
+  lyg: { name: '渐姝君', nick: '小猪', emoji: '🐷', city: '连云港' }
 };
 
 function corsHeaders(origin: string | null) {
@@ -204,6 +213,36 @@ async function dbCount(path: string): Promise<number | null> {
   return parseContentRangeTotal(resp.headers.get('content-range'));
 }
 
+async function dbFetchSignals(buildPath: (includeDeletedFilter: boolean) => string) {
+  try {
+    return await dbFetch(buildPath(true));
+  } catch (err) {
+    if (isMissingColumnError(err)) {
+      return await dbFetch(buildPath(false));
+    }
+    throw err;
+  }
+}
+
+async function dbCountSignals(
+  pathWithDeleted: string,
+  pathFallback: string
+): Promise<number | null> {
+  const headers = new Headers({
+    apikey: SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
+    Prefer: 'count=exact'
+  });
+  const resp = await fetch(`${SUPABASE_URL}/rest/v1/${pathWithDeleted}`, { method: 'HEAD', headers });
+  if (resp.ok) {
+    return parseContentRangeTotal(resp.headers.get('content-range'));
+  }
+  if (resp.status === 400) {
+    return dbCount(pathFallback);
+  }
+  return null;
+}
+
 async function storageFetch(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('apikey', SERVICE_ROLE_KEY);
@@ -230,14 +269,19 @@ function toFullStorageUrl(relativeOrAbs: string): string {
   return `${cleanBase}/storage/v1/${raw}`;
 }
 
-async function batchSignPhotoUrls(paths: string[]): Promise<Map<string, string>> {
+async function batchSignPhotoUrls(
+  paths: string[],
+  expiresIn = PHOTO_SIGNED_TTL_SEC
+): Promise<Map<string, string>> {
   const map = new Map<string, string>();
-  const cleanPaths = paths.filter((p) => typeof p === 'string' && p.trim().length > 0);
+  const cleanPaths = Array.from(
+    new Set(paths.filter((p) => typeof p === 'string' && p.trim().length > 0))
+  );
   if (!cleanPaths.length) return map;
 
   const signedList = await storageFetch(`object/sign/${PHOTO_BUCKET}`, {
     method: 'POST',
-    body: JSON.stringify({ expiresIn: PHOTO_SIGNED_TTL_SEC, paths: cleanPaths })
+    body: JSON.stringify({ expiresIn, paths: cleanPaths })
   }).catch(() => []);
 
   if (Array.isArray(signedList)) {
@@ -251,12 +295,23 @@ async function batchSignPhotoUrls(paths: string[]): Promise<Map<string, string>>
   return map;
 }
 
+interface PartnerPushExtras {
+  sound?: string;
+  urlPath?: string;
+  group?: string;
+  subtitle?: string;
+  id?: string;
+  urgency?: SignalUrgency;
+  imageUrl?: string;
+  isSpoiler?: boolean;
+  copy?: string;
+}
+
 async function pushBarkToTarget(
   target: 'beijing' | 'lyg',
   title: string,
   body: string,
-  sound = 'bell',
-  urlPath = ''
+  extras: PartnerPushExtras & { sender?: 'beijing' | 'lyg' } = {}
 ) {
   const deviceKey = getBarkKeys()[target];
   return sendBarkPush({
@@ -264,9 +319,16 @@ async function pushBarkToTarget(
     siteUrl: SITE_URL,
     title,
     body,
-    sound,
-    group: '双城秘密基地',
-    urlPath
+    subtitle: extras.subtitle,
+    id: extras.id,
+    sender: extras.sender,
+    urgency: extras.urgency || 'normal',
+    sound: extras.sound || 'bell',
+    group: extras.group || '双城秘密基地',
+    urlPath: extras.urlPath || '',
+    imageUrl: extras.imageUrl,
+    isSpoiler: extras.isSpoiler,
+    copy: extras.copy
   });
 }
 
@@ -274,11 +336,10 @@ async function pushBarkToPartner(
   sender: 'beijing' | 'lyg',
   title: string,
   body: string,
-  sound = 'bell',
-  urlPath = ''
+  extras: PartnerPushExtras = {}
 ) {
   const target: 'beijing' | 'lyg' = sender === 'beijing' ? 'lyg' : 'beijing';
-  return pushBarkToTarget(target, title, body, sound, urlPath);
+  return pushBarkToTarget(target, title, body, { ...extras, sender });
 }
 
 function getBeijingTodayStr(now = new Date()): string {
@@ -557,13 +618,11 @@ Deno.serve(async (req: Request) => {
         }
 
         const reminderUrlPath = task.type.startsWith('birthday_') ? '#about' : '#hero';
-        const pushRes = await pushBarkToTarget(
-          task.target,
-          task.title,
-          task.body,
-          task.sound,
-          reminderUrlPath
-        );
+        const pushRes = await pushBarkToTarget(task.target, task.title, task.body, {
+          sound: task.sound,
+          urlPath: reminderUrlPath,
+          group: '双城纪念日'
+        });
         if (pushRes.sent) {
           sent += 1;
           await dbFetch('reminder_logs?on_conflict=reminder_key', {
@@ -611,9 +670,14 @@ Deno.serve(async (req: Request) => {
       ] = await Promise.all([
         dbFetch('couple_moods?select=*'),
         dbFetch('wishes_sync?select=*&order=pinned.desc,updated_at.asc'),
-        dbFetch(`love_signals?select=*&order=created_at.desc,id.desc&limit=${SIGNAL_PAGE_DEFAULT_LIMIT}`),
-        dbCount('love_signals?select=id').catch(() => null),
-        dbCount(`love_signals?select=id&created_at=gte.${encodeURIComponent(weekCutoffIso)}`).catch(() => null),
+        dbFetchSignals((inc) =>
+          `love_signals?select=*&order=created_at.desc,id.desc&limit=${SIGNAL_PAGE_DEFAULT_LIMIT}${inc ? '&deleted_at=is.null' : ''}`
+        ),
+        dbCountSignals('love_signals?select=id&deleted_at=is.null', 'love_signals?select=id').catch(() => null),
+        dbCountSignals(
+          `love_signals?select=id&deleted_at=is.null&created_at=gte.${encodeURIComponent(weekCutoffIso)}`,
+          `love_signals?select=id&created_at=gte.${encodeURIComponent(weekCutoffIso)}`
+        ).catch(() => null),
         dbFetch('capsule_letters?select=*&order=created_at.desc&limit=30'),
         dbFetch('dual_letters?select=*'),
         dbFetch('couple_settings?id=eq.default&limit=1').catch(() => []),
@@ -650,7 +714,12 @@ Deno.serve(async (req: Request) => {
         };
       });
 
-      const signals = (signalRows || []).map((row: Record<string, unknown>) => mapSignalRow(row));
+      const rawSignals = Array.isArray(signalRows) ? signalRows : [];
+      const signalImagePaths = rawSignals
+        .map((r: Record<string, unknown>) => String(r.image_path || '').trim())
+        .filter(Boolean);
+      const signalImageMap = await batchSignPhotoUrls(signalImagePaths);
+      const signals = rawSignals.map((row: Record<string, unknown>) => mapSignalRow(row, signalImageMap));
       const fallbackWeekly = signals.filter((s) => {
         const ts = Date.parse(s.createdAt);
         return !Number.isNaN(ts) && ts >= nowMs - 7 * 24 * 60 * 60 * 1000;
@@ -729,8 +798,14 @@ Deno.serve(async (req: Request) => {
     if (req.method === 'GET' && route === '/signals') {
       const sid = (url.searchParams.get('sid') || '').trim();
       if (sid) {
-        const rows = await dbFetch(buildSignalsQueryPath({ sid }));
-        const signals = (rows || []).map((row: Record<string, unknown>) => mapSignalRow(row));
+        const rows = await dbFetchSignals((inc) =>
+          buildSignalsQueryPath({ sid, includeDeletedFilter: inc })
+        );
+        const rawList = Array.isArray(rows) ? rows : [];
+        const imgMap = await batchSignPhotoUrls(
+          rawList.map((r: Record<string, unknown>) => String(r.image_path || '').trim()).filter(Boolean)
+        );
+        const signals = rawList.map((row: Record<string, unknown>) => mapSignalRow(row, imgMap));
         return jsonResp(
           {
             ok: true,
@@ -749,17 +824,26 @@ Deno.serve(async (req: Request) => {
       const from = fromParam === 'beijing' || fromParam === 'lyg' ? fromParam : '';
       const q = (url.searchParams.get('q') || '').trim();
 
-      const queryPath = buildSignalsQueryPath({ before, limit, from, q });
       const needTotalMatched = !before && Boolean(from || q);
       const [rows, totalMatched] = await Promise.all([
-        dbFetch(queryPath),
-        needTotalMatched ? dbCount(buildSignalsCountPath({ from, q })).catch(() => null) : Promise.resolve(null)
+        dbFetchSignals((inc) =>
+          buildSignalsQueryPath({ before, limit, from, q, includeDeletedFilter: inc })
+        ),
+        needTotalMatched
+          ? dbCountSignals(
+              buildSignalsCountPath({ from, q, includeDeletedFilter: true }),
+              buildSignalsCountPath({ from, q, includeDeletedFilter: false })
+            ).catch(() => null)
+          : Promise.resolve(null)
       ]);
 
       const rawList = Array.isArray(rows) ? rows : [];
       const hasMore = rawList.length > limit;
       const sliced = hasMore ? rawList.slice(0, limit) : rawList;
-      const signals = sliced.map((row: Record<string, unknown>) => mapSignalRow(row));
+      const imgMap = await batchSignPhotoUrls(
+        sliced.map((r: Record<string, unknown>) => String(r.image_path || '').trim()).filter(Boolean)
+      );
+      const signals = sliced.map((row: Record<string, unknown>) => mapSignalRow(row, imgMap));
       const nextCursor = hasMore && signals.length > 0 ? signals[signals.length - 1].createdAt : null;
 
       return jsonResp(
@@ -769,6 +853,51 @@ Deno.serve(async (req: Request) => {
           hasMore,
           nextCursor,
           ...(totalMatched !== null ? { totalMatched } : {})
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/signals/upload-url') {
+      const body = await req.json().catch(() => ({}));
+      const mimeType = String(body?.mimeType || 'image/jpeg').toLowerCase();
+      const allowedExt: Record<string, string> = {
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp'
+      };
+      const ext = allowedExt[mimeType];
+      if (!ext) {
+        return jsonResp({ error: '仅支持 JPG / PNG / WebP 格式图片' }, 400, origin);
+      }
+
+      const randBytes = new Uint8Array(4);
+      crypto.getRandomValues(randBytes);
+      const randHex = Array.from(randBytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const id = `sigimg_${Date.now()}_${randHex}`;
+      const storagePath = `signals/${partner}/${id}.${ext}`;
+
+      const signed = await storageFetch(`object/upload/sign/${PHOTO_BUCKET}/${storagePath}`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      const uploadUrl = toFullStorageUrl(signed?.url || '');
+      if (!uploadUrl) {
+        return jsonResp({ error: '签发信号附图上传地址失败，请确认已建好 couple-photos 私有桶' }, 500, origin);
+      }
+
+      return jsonResp(
+        {
+          ok: true,
+          id,
+          storagePath,
+          uploadUrl,
+          token: signed?.token || '',
+          contentType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType
         },
         200,
         origin
@@ -852,12 +981,20 @@ Deno.serve(async (req: Request) => {
       const signedMap = await batchSignPhotoUrls([cleanPath]);
       const signedUrl = signedMap.get(cleanPath) || '';
 
+      const barkGalleryImg = !cleanPath.endsWith('.webp')
+        ? (await batchSignPhotoUrls([cleanPath], SIGNAL_IMAGE_BARK_TTL_SEC)).get(cleanPath) || ''
+        : '';
       await pushBarkToPartner(
         partner,
         `📸 ${sender.emoji} ${sender.name}上传了一张新合影`,
         `${cleanCity} · 《${cleanTitle}》${cleanCaption && cleanCaption !== cleanTitle ? ` · ${cleanCaption}` : ''}`,
-        'minuet',
-        '#gallery'
+        {
+          sound: 'minuet',
+          urlPath: '#gallery',
+          group: '双城影集',
+          subtitle: `${sender.city} · 新增云端回忆`,
+          imageUrl: barkGalleryImg || undefined
+        }
       );
 
       return jsonResp(
@@ -925,8 +1062,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `🗓️ ${sender.emoji} ${sender.name}更新了下一次见面计划`,
         `${cleanDate} · 下一站「${cleanCity}」，期待重逢 🚄`,
-        'minuet',
-        '#hero'
+        {
+          sound: 'minuet',
+          urlPath: '#hero',
+          group: '双城动态',
+          subtitle: `${sender.city} · 重逢倒计时已同步`
+        }
       );
       return jsonResp({ ok: true, nextMeet: { date: cleanDate, city: cleanCity, note: cleanNote } }, 200, origin);
     }
@@ -948,26 +1089,62 @@ Deno.serve(async (req: Request) => {
         partner,
         `${sender.emoji} ${sender.name}更新了今日心情`,
         `${icon || '✨'} ${label}${note ? ` · ${note}` : ''}`,
-        'minuet',
-        '#about'
+        {
+          sound: 'minuet',
+          urlPath: '#about',
+          group: '双城动态',
+          subtitle: `${sender.city} · 实时状态贴纸`
+        }
       );
       return jsonResp({ ok: true }, 200, origin);
     }
 
     if (req.method === 'POST' && route === '/signals') {
       // 5s cooldown check (aligned with frontend)
-      const latest = await dbFetch(`love_signals?from_partner=eq.${partner}&order=created_at.desc&limit=1`);
+      const latest = await dbFetchSignals((inc) =>
+        `love_signals?from_partner=eq.${partner}&order=created_at.desc&limit=1${inc ? '&deleted_at=is.null' : ''}`
+      );
       if (latest?.[0]?.created_at && Date.now() - Date.parse(latest[0].created_at) < 5_000) {
         return jsonResp({ error: '电波发射太快啦，休息 5 秒再戳~' }, 429, origin);
       }
 
-      const { id, presetId, icon, label, note, sound } = await req.json();
+      const payload = await req.json();
+      const { id, presetId, icon, label, note, sound } = payload;
+      const urgency = normalizeUrgencyValue(payload?.urgency);
+      const isSpoiler = Boolean(payload?.isSpoiler);
+      const rawImagePath = String(payload?.imagePath || '').trim();
+      if (rawImagePath && (rawImagePath.includes('..') || !rawImagePath.startsWith(`signals/${partner}/`))) {
+        return jsonResp({ error: '无效的信号附图路径' }, 400, origin);
+      }
+
+      // Independent 5-minute cooldown for urgent ring calls
+      if (urgency === 'urgent') {
+        const latestUrgent = await dbFetch(
+          `love_signals?from_partner=eq.${partner}&urgency=eq.urgent&deleted_at=is.null&order=created_at.desc&limit=1`
+        ).catch((err) => (isMissingColumnError(err) ? [] : Promise.reject(err)));
+        if (
+          latestUrgent?.[0]?.created_at &&
+          Date.now() - Date.parse(latestUrgent[0].created_at) < SIGNAL_URGENT_COOLDOWN_MS
+        ) {
+          const remainMin = Math.max(
+            1,
+            Math.ceil((SIGNAL_URGENT_COOLDOWN_MS - (Date.now() - Date.parse(latestUrgent[0].created_at))) / 60_000)
+          );
+          return jsonResp(
+            { error: `紧急呼叫冷却中，约 ${remainMin} 分钟后再试（可先切「普通」模式发送）` },
+            429,
+            origin
+          );
+        }
+      }
+
       const isCustom = String(presetId || '') === 'custom';
       const normalizedNote = String(note || '')
         .replace(/\r\n?/g, '\n')
         .trim()
         .slice(0, SIGNAL_NOTE_MAX_LEN);
-      const row = {
+      const createdAt = new Date().toISOString();
+      const baseRow = {
         id: String(id || `sig_${Date.now()}`),
         from_partner: partner,
         preset_id: String(presetId || 'miss'),
@@ -975,20 +1152,125 @@ Deno.serve(async (req: Request) => {
         label: String(label || (isCustom ? '悄悄话' : '突然想你')).slice(0, 20),
         note: normalizedNote,
         hugged_back: false,
-        created_at: new Date().toISOString()
+        created_at: createdAt
       };
-      await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(row) });
+      const fullRow = {
+        ...baseRow,
+        urgency,
+        image_path: rawImagePath || null,
+        is_spoiler: isSpoiler
+      };
+
+      let schemaMigrated = true;
+      try {
+        await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(fullRow) });
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          schemaMigrated = false;
+          await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(baseRow) });
+        } else {
+          throw err;
+        }
+      }
+
+      // Fetch sender's current mood for rich Bark subtitle + sign image URLs in parallel
+      const [moodRows, clientImgMap, barkImgMap] = await Promise.all([
+        dbFetch(`couple_moods?partner_id=eq.${partner}&select=icon,label&limit=1`).catch(() => []),
+        rawImagePath ? batchSignPhotoUrls([rawImagePath], PHOTO_SIGNED_TTL_SEC) : Promise.resolve(new Map<string, string>()),
+        rawImagePath && !isSpoiler
+          ? batchSignPhotoUrls([rawImagePath], SIGNAL_IMAGE_BARK_TTL_SEC)
+          : Promise.resolve(new Map<string, string>())
+      ]);
+
+      const moodRow = moodRows?.[0];
+      const subtitle = moodRow?.label
+        ? `${sender.city} · ${moodRow.icon || '✨'} ${moodRow.label}`
+        : `来自${sender.city}的双城电波`;
+      const clientImageUrl = rawImagePath ? clientImgMap.get(rawImagePath) || '' : '';
+      const barkImageUrl = rawImagePath && !isSpoiler ? barkImgMap.get(rawImagePath) || '' : '';
+
+      const urgencyPrefix = urgency === 'urgent' ? '🚨 ' : urgency === 'quiet' ? '🌙 ' : '';
       const pushTitle = isCustom
-        ? `${sender.emoji} ${sender.name}（${sender.nick}）发来一条消息`
-        : `${row.icon} ${sender.name}（${sender.nick}）发来「${row.label}」`;
+        ? `${urgencyPrefix}${sender.emoji} ${sender.name}（${sender.nick}）发来一条消息`
+        : `${urgencyPrefix}${baseRow.icon} ${sender.name}（${sender.nick}）发来「${baseRow.label}」`;
+      const copySnippet = extractCopyableFromText(baseRow.note, isSpoiler);
+
       const push = await pushBarkToPartner(
         partner,
         pushTitle,
-        row.note || '点开双城纪念册给 TA 回一个抱抱吧~',
-        String(sound || 'bell'),
-        `#signal?sid=${encodeURIComponent(row.id)}`
+        baseRow.note || (rawImagePath ? '发来了一张随手拍，下拉查看图片 📷' : '点开双城纪念册给 TA 回一个抱抱吧~'),
+        {
+          id: baseRow.id,
+          subtitle,
+          urgency,
+          sound: String(sound || 'bell'),
+          group: '双城悄悄话',
+          urlPath: `#signal?sid=${encodeURIComponent(baseRow.id)}`,
+          imageUrl: barkImageUrl || undefined,
+          isSpoiler,
+          copy: copySnippet || undefined
+        }
       );
-      return jsonResp({ ok: true, push }, 200, origin);
+
+      return jsonResp(
+        {
+          ok: true,
+          push,
+          schemaMigrated,
+          signal: mapSignalRow(fullRow, new Map(rawImagePath && clientImageUrl ? [[rawImagePath, clientImageUrl]] : []))
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/signals/recall') {
+      const { id } = await req.json();
+      const rawId = String(id || '').trim();
+      if (!rawId) {
+        return jsonResp({ error: '缺少待撤回的消息 ID' }, 400, origin);
+      }
+      const targetId = encodeURIComponent(rawId);
+
+      let existing: Array<Record<string, unknown>> = [];
+      try {
+        existing = await dbFetch(
+          `love_signals?id=eq.${targetId}&select=id,from_partner,image_path,deleted_at&limit=1`
+        );
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          return jsonResp(
+            { error: '数据库尚未执行 M5.2 增量 SQL（缺少 deleted_at 列），执行后即可使用撤回功能' },
+            503,
+            origin
+          );
+        }
+        throw err;
+      }
+
+      const row = existing?.[0];
+      if (!row || row.deleted_at) {
+        return jsonResp({ error: '该条消息不存在或已被撤回' }, 404, origin);
+      }
+      if (row.from_partner !== partner) {
+        return jsonResp({ error: '只能撤回自己发出的悄悄话哦~' }, 403, origin);
+      }
+
+      await dbFetch(`love_signals?id=eq.${targetId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ deleted_at: new Date().toISOString() })
+      });
+
+      if (row.image_path) {
+        await storageFetch(`object/${PHOTO_BUCKET}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ prefixes: [String(row.image_path)] })
+        }).catch(() => null);
+      }
+
+      const targetPartner: 'beijing' | 'lyg' = partner === 'beijing' ? 'lyg' : 'beijing';
+      const recallPush = await sendBarkRecall(getBarkKeys()[targetPartner], String(row.id));
+      return jsonResp({ ok: true, id: String(row.id), recallPush }, 200, origin);
     }
 
     if (req.method === 'POST' && route === '/signals/hug') {
@@ -1009,8 +1291,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `🫂 ${sender.name}（${sender.nick}）回抱了你！`,
         '跨越 740 公里的双向奔赴已送达 💓',
-        'glass',
-        `#signal?sid=${encodeURIComponent(String(existing[0].id))}`
+        {
+          sound: 'glass',
+          group: '双城悄悄话',
+          subtitle: `${sender.city} · 已收到你的思念`,
+          urlPath: `#signal?sid=${encodeURIComponent(String(existing[0].id))}`
+        }
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -1037,8 +1323,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `⭐ ${sender.emoji} ${sender.name}许下了一个新心愿`,
         row.text,
-        'bell',
-        '#checklist'
+        {
+          sound: 'bell',
+          urlPath: '#checklist',
+          group: '双城动态',
+          subtitle: `${sender.city} · 双城研途清单`
+        }
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -1058,8 +1348,12 @@ Deno.serve(async (req: Request) => {
           partner,
           `✨ ${sender.emoji} ${sender.name}点亮了一个双城心愿！`,
           String(text || '快打开纪念册看看我们的新进度~'),
-          'glass',
-          '#checklist'
+          {
+            sound: 'glass',
+            urlPath: '#checklist',
+            group: '双城动态',
+            subtitle: `${sender.city} · 心愿进度 +1`
+          }
         );
       }
       return jsonResp({ ok: true }, 200, origin);
@@ -1090,8 +1384,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `💌 ${sender.emoji} ${sender.name}寄来一封火漆时光胶囊`,
         `《${row.title}》 · 暗号：${row.teaser_hint || '到期揭晓'}`,
-        'minuet',
-        '#letters'
+        {
+          sound: 'minuet',
+          urlPath: '#letters',
+          group: '双城信箱',
+          subtitle: `${sender.city} · 火漆时光胶囊`
+        }
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -1135,8 +1433,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `${receipt.icon} ${sender.name}给你的胶囊盖了「${receipt.label}」`,
         receipt.note || `已拆阅《${title || '时光胶囊'}》`,
-        'glass',
-        '#letters'
+        {
+          sound: 'glass',
+          urlPath: '#letters',
+          group: '双城信箱',
+          subtitle: `${sender.city} · 胶囊拆阅回执`
+        }
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -1158,8 +1460,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `✍️ ${sender.emoji} ${sender.name}更新了双城来信`,
         '快打开纪念册读一读最新回信吧~',
-        'minuet',
-        '#letters'
+        {
+          sound: 'minuet',
+          urlPath: '#letters',
+          group: '双城信箱',
+          subtitle: `${sender.city} · 双城长信`
+        }
       );
       return jsonResp({ ok: true, author: authorId }, 200, origin);
     }
@@ -1182,8 +1488,12 @@ Deno.serve(async (req: Request) => {
         partner,
         `${receipt.icon} ${sender.name}给你的长信盖了「${receipt.label}」`,
         receipt.note || '信件已被温柔珍藏 💌',
-        'glass',
-        '#letters'
+        {
+          sound: 'glass',
+          urlPath: '#letters',
+          group: '双城信箱',
+          subtitle: `${sender.city} · 长信盖章回执`
+        }
       );
       return jsonResp({ ok: true }, 200, origin);
     }

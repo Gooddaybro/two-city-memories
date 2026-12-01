@@ -38,7 +38,7 @@ create table if not exists public.capsule_letters (
   receipt jsonb
 );
 
--- 4. 双城信号心跳墙（戳一戳 + 一键回抱）
+-- 4. 双城信号心跳墙（戳一戳 + 一键回抱 + M5.2 打扰分级/附图/隐私盲盒/撤回）
 create table if not exists public.love_signals (
   id text primary key,
   from_partner text not null check (from_partner in ('beijing', 'lyg')),
@@ -47,11 +47,26 @@ create table if not exists public.love_signals (
   label text not null default '突然想你',
   note text not null default '',
   hugged_back boolean not null default false,
+  urgency text not null default 'normal' check (urgency in ('quiet', 'normal', 'urgent')),
+  image_path text,
+  is_spoiler boolean not null default false,
+  deleted_at timestamptz,
   created_at timestamptz not null default now()
 );
 
+-- M5.2 存量表增量升级（可重复安全执行）
+alter table public.love_signals
+  add column if not exists urgency text not null default 'normal' check (urgency in ('quiet', 'normal', 'urgent')),
+  add column if not exists image_path text,
+  add column if not exists is_spoiler boolean not null default false,
+  add column if not exists deleted_at timestamptz;
+
 create index if not exists idx_love_signals_created_at
   on public.love_signals (created_at desc);
+
+create index if not exists idx_love_signals_active_created_at
+  on public.love_signals (created_at desc)
+  where deleted_at is null;
 
 -- 5. 双城长信同步（含贴纸盖章回执）
 create table if not exists public.dual_letters (
