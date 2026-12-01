@@ -215,7 +215,9 @@ export function initSignalsModule(store, cloud, { doodle = null, onOpenPhoto = n
   const autoResizeInput = () => {
     if (!signalNoteInput) return;
     signalNoteInput.style.height = 'auto';
-    signalNoteInput.style.height = `${Math.min(signalNoteInput.scrollHeight, 120)}px`;
+    const nextHeight = Math.min(signalNoteInput.scrollHeight, 120);
+    signalNoteInput.style.height = `${nextHeight}px`;
+    signalNoteInput.style.overflowY = signalNoteInput.scrollHeight > 120 ? 'auto' : 'hidden';
 
     const len = signalNoteInput.value.length;
     if (signalCharCount) {

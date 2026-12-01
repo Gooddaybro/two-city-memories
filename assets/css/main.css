@@ -603,7 +603,7 @@ body {
 .signal-note-textarea {
   min-height: 40px;
   max-height: 120px;
-  overflow-y: auto;
+  overflow-y: hidden;
   display: block;
 }
 
