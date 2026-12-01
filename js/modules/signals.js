@@ -95,8 +95,6 @@ export function initSignalsModule(store, cloud) {
     if (signalCharCount) {
       const showCount = len >= 180;
       signalCharCount.classList.toggle('hidden', !showCount);
-      signalNoteInput.classList.toggle('pb-5', showCount);
-      signalNoteInput.classList.toggle('pb-2.5', !showCount);
       if (showCount) {
         signalCharCount.textContent = `${len}/${SIGNAL_NOTE_MAX_LENGTH}`;
         signalCharCount.classList.toggle('text-amber-400', len >= 270);

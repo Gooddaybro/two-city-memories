@@ -209,20 +209,20 @@
         </div>
 
         <!-- Free-text Message Bar with Dedicated Send Button (Multiline up to 300 chars) -->
-        <form id="signalComposeForm" class="flex items-end gap-2">
-          <div class="relative flex-grow min-w-0">
+        <form id="signalComposeForm" class="space-y-1">
+          <div class="flex items-end gap-2">
             <textarea
               id="signalNoteInput"
               rows="1"
               maxlength="300"
               placeholder="认领小狗/小猪后，直接输入想对 TA 说的话..."
-              class="app-input signal-note-textarea w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm min-w-0 resize-none leading-relaxed"
+              class="app-input signal-note-textarea flex-grow rounded-xl px-3.5 py-2.5 text-xs sm:text-sm min-w-0 resize-none leading-relaxed"
             ></textarea>
-            <span id="signalCharCount" class="hidden absolute right-2.5 bottom-1.5 text-[10px] font-mono text-[var(--text-muted)] pointer-events-none">0/300</span>
+            <button id="sendCustomSignalBtn" type="submit" class="touch-target px-4 py-2.5 rounded-xl bg-[var(--accent-gold)] text-black font-mono text-xs font-bold hover:opacity-90 active:scale-95 transition shrink-0">
+              发送 ✈
+            </button>
           </div>
-          <button id="sendCustomSignalBtn" type="submit" class="touch-target px-4 py-2.5 rounded-xl bg-[var(--accent-gold)] text-black font-mono text-xs font-bold hover:opacity-90 active:scale-95 transition shrink-0">
-            发送 ✈
-          </button>
+          <div id="signalCharCount" class="hidden text-right text-[10px] font-mono text-[var(--text-muted)] pr-1">0/300</div>
         </form>
 
         <!-- 4 Compact Quick-Poke Pills -->
