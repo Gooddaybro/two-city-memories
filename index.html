@@ -202,6 +202,9 @@
             <span class="px-2 py-0.5 rounded-full bg-white/5 border border-[var(--border-subtle)] text-[var(--text-secondary)]">
               本周 <strong id="signalWeeklyCount" class="text-[var(--accent-gold)]">0 次</strong> · 共 <strong id="signalTotalCount" class="text-[var(--text-primary)]">0 次</strong>
             </span>
+            <button id="openShortcutModalBtn" type="button" title="配置 iPhone 锁屏快捷指令一键直发" aria-label="iPhone 锁屏快捷指令" class="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] hover:border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--accent-gold)] transition">
+              📱 <span class="hidden sm:inline">快捷指令</span>
+            </button>
             <button id="manualCloudSyncBtn" type="button" title="立即同步云端" class="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] hover:border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--accent-gold)] transition">
               ↻
             </button>
@@ -1076,6 +1079,15 @@
         <p class="text-[11px] text-[var(--text-muted)] leading-relaxed">
           验证一次后本机长期记住，随时可发戳一戳、换心情贴纸、封存时光胶囊与同步心愿。
         </p>
+
+        <button
+          id="claimOpenShortcutBtn"
+          type="button"
+          class="hidden w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl border border-[var(--border-color)] bg-amber-500/10 hover:bg-amber-500/15 text-left transition"
+        >
+          <span class="text-xs font-sans text-[var(--text-primary)]">📱 配置 iPhone 锁屏快捷指令</span>
+          <span class="text-[10px] font-mono text-[var(--accent-gold)]">一键直发 →</span>
+        </button>
       </div>
 
       <div class="flex items-center justify-between pt-1">
@@ -1439,6 +1451,110 @@
           <button type="button" id="cancelPresetsModalBtn" class="px-3 py-1.5 rounded-xl text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition">取消</button>
           <button type="button" id="saveCustomPresetsBtn" class="px-4 py-1.5 rounded-xl text-[11px] font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 disabled:opacity-50 transition">保存并同步</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: M5.4 IPHONE SHORTCUTS QUICK-SEND SETUP (iPhone 锁屏快捷指令一键直发) -->
+  <div id="shortcutSetupModal" class="fixed inset-0 z-[126] hidden bg-black/82 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card rounded-3xl max-w-lg w-full p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col" style="background: var(--modal-bg);">
+      <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3 shrink-0">
+        <div class="min-w-0">
+          <h3 class="font-serif text-base sm:text-lg font-bold text-[var(--text-primary)]">📱 iPhone 锁屏快捷指令直发</h3>
+          <p id="shortcutModalIdentity" class="text-[11px] font-mono text-[var(--text-muted)] mt-0.5 truncate">
+            不打开网页，锁屏点一下弹窗输句话直达 TA 手机
+          </p>
+        </div>
+        <button id="closeShortcutModalBtn" type="button" aria-label="关闭快捷指令配置" class="text-sm font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-1 shrink-0">✕</button>
+      </div>
+
+      <div class="space-y-4 overflow-y-auto pr-0.5 flex-1 min-h-0">
+        <!-- Step 1: Revocable Dedicated Key -->
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-serif font-bold text-[var(--text-primary)]">① 专属快捷密钥（最小权限 · 随时可吊销）</span>
+          </div>
+
+          <div id="shortcutTokenStatusBox" class="p-3 rounded-2xl bg-white/5 border border-[var(--border-subtle)]">
+            <!-- Populated by shortcut-modal.js -->
+          </div>
+
+          <!-- Shown once right after generating/rotating -->
+          <div id="shortcutRevealedBox" class="hidden p-3 rounded-2xl bg-amber-500/10 border border-[var(--border-color)] space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-mono text-[var(--accent-gold)]">🔑 完整密钥仅展示这一次，请立刻复制：</span>
+              <button
+                type="button"
+                id="copyShortcutTokenBtn"
+                class="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 transition shrink-0"
+              >📋 复制密钥</button>
+            </div>
+            <code id="shortcutRevealedToken" class="block w-full p-2 rounded-xl bg-black/35 text-[11px] font-mono text-[var(--text-primary)] break-all select-all"></code>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              id="generateShortcutTokenBtn"
+              class="px-3.5 py-1.5 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 disabled:opacity-45 transition"
+            >✨ 生成专属密钥</button>
+            <button
+              type="button"
+              id="revokeShortcutTokenBtn"
+              class="hidden px-3 py-1.5 rounded-xl text-xs font-mono border border-rose-400/35 text-rose-400 hover:bg-rose-500/10 disabled:opacity-45 transition"
+            >停用吊销</button>
+          </div>
+        </div>
+
+        <!-- Step 2: Endpoint URL -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-serif font-bold text-[var(--text-primary)]">② 快捷直发接口地址（POST JSON）</span>
+            <button
+              type="button"
+              id="copyShortcutEndpointBtn"
+              class="px-2.5 py-1 rounded-lg text-[10px] font-mono border border-[var(--border-subtle)] hover:border-[var(--border-color)] text-[var(--accent-gold)] transition"
+            >📋 复制地址</button>
+          </div>
+          <code id="shortcutEndpointText" class="block w-full px-3 py-2 rounded-xl bg-white/5 border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] break-all select-all"></code>
+        </div>
+
+        <!-- Step 3: 3 Preset JSON Templates -->
+        <div class="space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-serif font-bold text-[var(--text-primary)]">③ 场景请求体模板</span>
+            <div id="shortcutTemplateTabs" class="flex items-center gap-1.5">
+              <!-- Populated by shortcut-modal.js -->
+            </div>
+          </div>
+          <p id="shortcutTemplateDesc" class="text-[11px] text-[var(--text-muted)] leading-relaxed"></p>
+          <div class="relative">
+            <pre id="shortcutTemplateJson" class="p-3 rounded-2xl bg-black/35 border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] overflow-x-auto leading-relaxed"></pre>
+            <button
+              type="button"
+              id="copyShortcutJsonBtn"
+              class="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg text-[10px] font-mono bg-white/10 hover:bg-amber-500/20 border border-[var(--border-color)] text-[var(--accent-gold)] transition"
+            >📋 复制 JSON</button>
+          </div>
+        </div>
+
+        <!-- Step 4: 4-Step iOS Shortcuts Setup Walkthrough -->
+        <div class="p-3.5 rounded-2xl bg-white/5 border border-[var(--border-subtle)] space-y-2">
+          <div class="text-xs font-serif font-bold text-[var(--text-primary)]">④ 4 步放上 iPhone 锁屏 / 桌面</div>
+          <ol class="space-y-1.5 text-[11px] text-[var(--text-secondary)] leading-relaxed list-decimal list-inside">
+            <li>打开 iPhone 自带「<strong>快捷指令</strong>」App，点右上角 <code class="text-[var(--accent-gold)]">+</code> 新建，命名如「发双城纸条」。</li>
+            <li>（弹窗输字版）添加操作「<strong>请求输入</strong>」→ 类型选文本，提示写「想对 TA 说点什么？」。</li>
+            <li>添加操作「<strong>获取 URL 内容</strong>」→ 粘贴上方接口地址 → 展开选方法 <code class="text-[var(--accent-gold)]">POST</code>、请求体 <code class="text-[var(--accent-gold)]">JSON</code>，按上方模板填入 <code class="text-[var(--accent-gold)]">token</code>、<code class="text-[var(--accent-gold)]">note</code>（选「提供的输入」或固定文字）、<code class="text-[var(--accent-gold)]">urgency</code>（填 <code class="text-[var(--accent-gold)]">auto</code> 深夜自动静默）。</li>
+            <li>添加「<strong>从词典获取值</strong>」（键填 <code class="text-[var(--accent-gold)]">message</code>）→「<strong>显示通知</strong>」；长按 iPhone 锁屏 → 自定义 → 添加「快捷指令」小组件即可一键直发！</li>
+          </ol>
+          <p class="text-[10px] font-mono text-[var(--text-muted)] pt-1 border-t border-[var(--border-subtle)]">
+            💡 详细图文教程见仓库 <code class="text-[var(--text-secondary)]">docs/stage5-ios-shortcuts-guide.md</code>（支持 iPhone 操作按钮、锁屏小组件与 Siri 语音触发）
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)] shrink-0">
+        <button type="button" id="doneShortcutModalBtn" class="px-4 py-1.5 rounded-xl text-xs font-mono bg-white/10 hover:bg-white/15 text-[var(--text-primary)] transition">我知道了</button>
       </div>
     </div>
   </div>

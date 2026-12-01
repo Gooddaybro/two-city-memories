@@ -81,10 +81,11 @@ function formatHourMinute(iso) {
 export function initSignalsModule(
   store,
   cloud,
-  { doodle = null, onOpenPhoto = null, onOpenPresetsModal = null } = {}
+  { doodle = null, onOpenPhoto = null, onOpenPresetsModal = null, onOpenShortcutModal = null } = {}
 ) {
   const identityBtn = document.getElementById('identityBadgeBtn');
   const syncModeBadge = document.getElementById('cloudSyncModeBadge');
+  const openShortcutModalBtn = document.getElementById('openShortcutModalBtn');
   const manualSyncBtn = document.getElementById('manualCloudSyncBtn');
 
   // Claim Modal
@@ -94,6 +95,7 @@ export function initSignalsModule(
   const claimErrorEl = document.getElementById('claimErrorText');
   const claimSubmitBtn = document.getElementById('claimSubmitBtn');
   const claimLogoutBtn = document.getElementById('claimLogoutBtn');
+  const claimOpenShortcutBtn = document.getElementById('claimOpenShortcutBtn');
 
   // Mood Modal
   const moodModal = document.getElementById('moodModal');
@@ -446,6 +448,9 @@ export function initSignalsModule(
 
     if (claimLogoutBtn) {
       claimLogoutBtn.classList.toggle('hidden', !id);
+    }
+    if (claimOpenShortcutBtn) {
+      claimOpenShortcutBtn.classList.toggle('hidden', !id);
     }
   };
 
@@ -1137,6 +1142,15 @@ export function initSignalsModule(
     cloud.logout({ clearPrivate: true });
     closeClaimModal();
     showToast('已退出当前身份并清理本机私密缓存');
+  });
+
+  openShortcutModalBtn?.addEventListener('click', () => {
+    onOpenShortcutModal?.();
+  });
+
+  claimOpenShortcutBtn?.addEventListener('click', () => {
+    closeClaimModal();
+    onOpenShortcutModal?.();
   });
 
   manualSyncBtn?.addEventListener('click', async () => {

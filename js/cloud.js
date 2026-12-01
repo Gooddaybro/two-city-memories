@@ -444,6 +444,33 @@ export class CloudBridge {
     return this.#request(`/signals/schedule/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
+  async fetchShortcutTokenStatus() {
+    if (!this.isCloudConfigured() || !this.identity?.token) {
+      return {
+        localOnly: true,
+        configured: false,
+        prefix: '',
+        createdAt: null,
+        lastUsedAt: null,
+        schemaMigrated: true
+      };
+    }
+    return this.#request('/auth/shortcut-token', { method: 'GET' });
+  }
+
+  async rotateShortcutToken() {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/auth/shortcut-token', {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+  }
+
+  async revokeShortcutToken() {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/auth/shortcut-token', { method: 'DELETE' });
+  }
+
   async pushHugBack(id) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
     this.markActive();

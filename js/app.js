@@ -19,6 +19,7 @@ import { initLettersModule } from './modules/letters.js';
 import { initSignalsModule } from './modules/signals.js';
 import { initDoodleModule } from './modules/doodle.js';
 import { initSignalPresetsModal } from './modules/signal-presets-modal.js';
+import { initShortcutModal } from './modules/shortcut-modal.js';
 import { initCapsulesModule } from './modules/capsules.js';
 import { initAssistantModule } from './modules/assistant.js';
 import { initScrollReveal } from './modules/effects.js';
@@ -69,12 +70,17 @@ function bootstrap() {
   const doodle = initDoodleModule();
   let gallery = null;
   let presetsModal = null;
+  let shortcutModal = null;
   const signals = initSignalsModule(store, cloud, {
     doodle,
     onOpenPresetsModal: () => presetsModal?.open(),
+    onOpenShortcutModal: () => shortcutModal?.open(),
     onOpenPhoto: (photo) => gallery?.openLightbox(photo, [photo])
   });
   presetsModal = initSignalPresetsModal(store, cloud, {
+    requireIdentity: signals.requireIdentity
+  });
+  shortcutModal = initShortcutModal(cloud, {
     requireIdentity: signals.requireIdentity
   });
   const counters = initCountersModule(store, cloud, {
@@ -157,6 +163,7 @@ function bootstrap() {
     signals.closeModals();
     doodle.close();
     presetsModal?.close();
+    shortcutModal?.close();
     capsules.closeModals();
     tickets.closeModal();
     gallery.closeLightbox();
