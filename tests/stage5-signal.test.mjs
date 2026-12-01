@@ -1,0 +1,207 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  SIGNAL_NOTE_MAX_LENGTH,
+  SIGNAL_BARK_PREVIEW_MAX_LENGTH,
+  SIGNAL_LOCAL_CACHE_LIMIT,
+  ACTIVE_SYNC_INTERVAL_MS,
+  IDLE_SYNC_INTERVAL_MS,
+  ACTIVE_SYNC_WINDOW_MS,
+  normalizeSignalNote,
+  formatBarkPreviewBody,
+  buildBarkDeepLink,
+  parseSignalDeepLink,
+  mergeSyncedSignals,
+  mergePaginatedSignals,
+  resolveSignalStats,
+  computeAdaptivePollInterval,
+  trimSignalsForStorage
+} from '../js/utils/stage5-signal-logic.js';
+
+test('M5.1 constants define expected limits and polling intervals', () => {
+  assert.equal(SIGNAL_NOTE_MAX_LENGTH, 300);
+  assert.equal(SIGNAL_BARK_PREVIEW_MAX_LENGTH, 240);
+  assert.equal(SIGNAL_LOCAL_CACHE_LIMIT, 60);
+  assert.equal(ACTIVE_SYNC_INTERVAL_MS, 10_000);
+  assert.equal(IDLE_SYNC_INTERVAL_MS, 45_000);
+  assert.equal(ACTIVE_SYNC_WINDOW_MS, 180_000);
+});
+
+test('normalizeSignalNote preserves newlines, normalizes CRLF, and caps at 300 chars', () => {
+  assert.equal(normalizeSignalNote('  第一行\r\n第二行\r第三行  '), '第一行\n第二行\n第三行');
+
+  const longText = '想'.repeat(350);
+  const normalized = normalizeSignalNote(longText);
+  assert.equal(normalized.length, 300);
+  assert.equal(normalized, '想'.repeat(300));
+});
+
+test('formatBarkPreviewBody keeps short text intact and truncates >240 chars cleanly', () => {
+  assert.equal(formatBarkPreviewBody('今天北京下雪了\n\n\n记得多穿衣服'), '今天北京下雪了\n\n记得多穿衣服');
+
+  const longNote = '跨'.repeat(280);
+  const preview = formatBarkPreviewBody(longNote);
+  assert.ok(preview.length <= 240);
+  assert.ok(preview.endsWith('…（点开看全文）'));
+});
+
+test('buildBarkDeepLink appends precise hash routes for each notification target', () => {
+  const base = 'https://gooddaybro.github.io/two-city-memories';
+  assert.equal(
+    buildBarkDeepLink(base, 'signal', { sid: 'sig_123' }),
+    'https://gooddaybro.github.io/two-city-memories/#signal?sid=sig_123'
+  );
+  assert.equal(
+    buildBarkDeepLink(`${base}/`, 'signal'),
+    'https://gooddaybro.github.io/two-city-memories/#signal'
+  );
+  assert.equal(
+    buildBarkDeepLink(base, 'gallery'),
+    'https://gooddaybro.github.io/two-city-memories/#gallery'
+  );
+  assert.equal(
+    buildBarkDeepLink(base, 'letters'),
+    'https://gooddaybro.github.io/two-city-memories/#letters'
+  );
+  assert.equal(
+    buildBarkDeepLink(base, 'checklist'),
+    'https://gooddaybro.github.io/two-city-memories/#checklist'
+  );
+  assert.equal(
+    buildBarkDeepLink(base, 'about'),
+    'https://gooddaybro.github.io/two-city-memories/#about'
+  );
+  assert.equal(
+    buildBarkDeepLink(base, 'hero'),
+    'https://gooddaybro.github.io/two-city-memories/#hero'
+  );
+});
+
+test('parseSignalDeepLink extracts signal route and optional sid accurately', () => {
+  assert.deepEqual(parseSignalDeepLink('#signal?sid=sig_987'), {
+    isSignalLink: true,
+    sid: 'sig_987'
+  });
+  assert.deepEqual(parseSignalDeepLink('#signal&sid=sig_456'), {
+    isSignalLink: true,
+    sid: 'sig_456'
+  });
+  assert.deepEqual(parseSignalDeepLink('#signal'), {
+    isSignalLink: true,
+    sid: null
+  });
+  assert.deepEqual(parseSignalDeepLink('#gallery'), {
+    isSignalLink: false,
+    sid: null
+  });
+  assert.deepEqual(parseSignalDeepLink(''), {
+    isSignalLink: false,
+    sid: null
+  });
+});
+
+test('mergeSyncedSignals preserves older paginated history while updating latest window and clearing demo items', () => {
+  // Case 1: initial sync replaces local demo defaults cleanly
+  const demoExisting = [
+    { id: 'sig_init_1', createdAt: '2026-11-25T09:00:00Z', huggedBack: false },
+    { id: 'sig_init_2', createdAt: '2026-11-25T09:20:00Z', huggedBack: false }
+  ];
+  const firstIncoming = [
+    { id: 'sig_200', createdAt: '2026-12-01T12:00:00Z', huggedBack: false },
+    { id: 'sig_199', createdAt: '2026-12-01T11:00:00Z', huggedBack: true }
+  ];
+  assert.deepEqual(
+    mergeSyncedSignals(demoExisting, firstIncoming, { preserveOlder: false }).map((s) => s.id),
+    ['sig_200', 'sig_199']
+  );
+
+  // Case 2: paginated older cloud records are preserved during background /sync while latest mutations update
+  const existingWithHistory = [
+    { id: 'sig_200', createdAt: '2026-12-01T12:00:00Z', huggedBack: false },
+    { id: 'sig_199', createdAt: '2026-12-01T11:00:00Z', huggedBack: false },
+    { id: 'sig_150', createdAt: '2026-11-28T10:00:00Z', huggedBack: true },
+    { id: 'sig_100', createdAt: '2026-11-26T08:00:00Z', huggedBack: false }
+  ];
+  const refreshedLatest = [
+    { id: 'sig_201', createdAt: '2026-12-01T13:00:00Z', huggedBack: false },
+    { id: 'sig_200', createdAt: '2026-12-01T12:00:00Z', huggedBack: true },
+    { id: 'sig_199', createdAt: '2026-12-01T11:00:00Z', huggedBack: false }
+  ];
+  const merged = mergeSyncedSignals(existingWithHistory, refreshedLatest, {
+    preserveOlder: true,
+    signalStats: { total: 40, weekly: 10, hasMore: true }
+  });
+  assert.deepEqual(
+    merged.map((s) => s.id),
+    ['sig_201', 'sig_200', 'sig_199', 'sig_150', 'sig_100']
+  );
+  assert.equal(merged.find((s) => s.id === 'sig_200').huggedBack, true);
+
+  // Case 3: empty incoming clears local list
+  assert.deepEqual(mergeSyncedSignals(existingWithHistory, [], { preserveOlder: true }), []);
+
+  // Case 4: when cloud total <= incoming length, older stale items are dropped
+  const trimmedToExact = mergeSyncedSignals(existingWithHistory, refreshedLatest, {
+    preserveOlder: true,
+    signalStats: { total: 3, weekly: 3, hasMore: false }
+  });
+  assert.deepEqual(
+    trimmedToExact.map((s) => s.id),
+    ['sig_201', 'sig_200', 'sig_199']
+  );
+});
+
+test('mergePaginatedSignals deduplicates and sorts descending by createdAt then id', () => {
+  const existing = [
+    { id: 'sig_3', createdAt: '2026-12-01T10:00:00Z', note: '最新' },
+    { id: 'sig_2', createdAt: '2026-12-01T09:00:00Z', note: '第二条' }
+  ];
+  const nextPage = [
+    { id: 'sig_2', createdAt: '2026-12-01T09:00:00Z', note: '第二条' },
+    { id: 'sig_1b', createdAt: '2026-11-30T08:00:00Z', note: '同秒B' },
+    { id: 'sig_1a', createdAt: '2026-11-30T08:00:00Z', note: '同秒A' }
+  ];
+  const merged = mergePaginatedSignals(existing, nextPage);
+  assert.deepEqual(
+    merged.map((s) => s.id),
+    ['sig_3', 'sig_2', 'sig_1b', 'sig_1a']
+  );
+});
+
+test('resolveSignalStats prefers server exact counts and falls back to local computation offline', () => {
+  const now = new Date('2026-12-01T12:00:00+08:00');
+  const loaded = [
+    { id: 's1', createdAt: '2026-12-01T10:00:00+08:00' },
+    { id: 's2', createdAt: '2026-11-10T10:00:00+08:00' }
+  ];
+
+  assert.deepEqual(resolveSignalStats(loaded, { total: 88, weekly: 31, hasMore: true }, now), {
+    total: 88,
+    weekly: 31,
+    hasMore: true
+  });
+
+  assert.deepEqual(resolveSignalStats(loaded, null, now), {
+    total: 2,
+    weekly: 1,
+    hasMore: false
+  });
+});
+
+test('computeAdaptivePollInterval switches between 10s active window and 45s idle interval', () => {
+  const base = 1_000_000;
+  assert.equal(computeAdaptivePollInterval({ nowMs: base + 5_000, lastActivityAtMs: base }), 10_000);
+  assert.equal(computeAdaptivePollInterval({ nowMs: base + 179_999, lastActivityAtMs: base }), 10_000);
+  assert.equal(computeAdaptivePollInterval({ nowMs: base + 180_000, lastActivityAtMs: base }), 45_000);
+  assert.equal(computeAdaptivePollInterval({ nowMs: base, lastActivityAtMs: 0 }), 45_000);
+});
+
+test('trimSignalsForStorage keeps only newest 60 records without mutating input', () => {
+  const many = Array.from({ length: 85 }, (_, i) => ({ id: `sig_${i}` }));
+  const trimmed = trimSignalsForStorage(many);
+  assert.equal(trimmed.length, 60);
+  assert.equal(trimmed[0].id, 'sig_0');
+  assert.equal(trimmed[59].id, 'sig_59');
+  assert.equal(many.length, 85);
+});

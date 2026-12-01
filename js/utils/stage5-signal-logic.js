@@ -1,0 +1,167 @@
+export const SIGNAL_NOTE_MAX_LENGTH = 300;
+export const SIGNAL_BARK_PREVIEW_MAX_LENGTH = 240;
+export const SIGNAL_LOCAL_CACHE_LIMIT = 60;
+export const ACTIVE_SYNC_INTERVAL_MS = 10_000;
+export const IDLE_SYNC_INTERVAL_MS = 45_000;
+export const ACTIVE_SYNC_WINDOW_MS = 3 * 60 * 1000;
+
+const ALLOWED_DEEP_LINK_TARGETS = new Set([
+  'signal',
+  'gallery',
+  'letters',
+  'checklist',
+  'about',
+  'hero'
+]);
+
+function parseTimestampMs(iso) {
+  const ts = Date.parse(String(iso || ''));
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function sortSignalsDesc(list) {
+  return [...list].sort((a, b) => {
+    const diff = parseTimestampMs(b?.createdAt) - parseTimestampMs(a?.createdAt);
+    if (diff !== 0) return diff;
+    return String(b?.id || '').localeCompare(String(a?.id || ''));
+  });
+}
+
+export function normalizeSignalNote(raw, maxLen = SIGNAL_NOTE_MAX_LENGTH) {
+  const limit = Math.max(1, Number(maxLen) || SIGNAL_NOTE_MAX_LENGTH);
+  return String(raw ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim()
+    .slice(0, limit);
+}
+
+export function formatBarkPreviewBody(text, maxLen = SIGNAL_BARK_PREVIEW_MAX_LENGTH) {
+  const limit = Math.max(16, Number(maxLen) || SIGNAL_BARK_PREVIEW_MAX_LENGTH);
+  const cleaned = String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (cleaned.length <= limit) return cleaned;
+  const suffix = '…（点开看全文）';
+  return `${cleaned.slice(0, Math.max(0, limit - suffix.length))}${suffix}`;
+}
+
+export function buildBarkDeepLink(siteUrl, target = '', params = {}) {
+  const rawBase = String(siteUrl || 'https://gooddaybro.github.io/two-city-memories/').trim();
+  const cleanUrl = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const cleanTarget = String(target || '').trim().toLowerCase();
+  if (!ALLOWED_DEEP_LINK_TARGETS.has(cleanTarget)) {
+    return cleanUrl;
+  }
+  if (cleanTarget === 'signal' && params?.sid) {
+    return `${cleanUrl}#signal?sid=${encodeURIComponent(String(params.sid).trim())}`;
+  }
+  return `${cleanUrl}#${cleanTarget}`;
+}
+
+export function parseSignalDeepLink(hashStr) {
+  const raw = String(hashStr || '').trim().replace(/^#/, '');
+  const match = raw.match(/^signal(?:[?&](.*))?$/i);
+  if (!match) {
+    return { isSignalLink: false, sid: null };
+  }
+  const query = match[1] || '';
+  if (!query) {
+    return { isSignalLink: true, sid: null };
+  }
+  const params = new URLSearchParams(query);
+  const sid = (params.get('sid') || '').trim() || null;
+  return { isSignalLink: true, sid };
+}
+
+export function mergeSyncedSignals(
+  existingSignals,
+  incomingLatestSignals,
+  { preserveOlder = false, signalStats = null } = {}
+) {
+  const incoming = Array.isArray(incomingLatestSignals) ? incomingLatestSignals : [];
+  if (incoming.length === 0) return [];
+
+  if (!preserveOlder) {
+    return sortSignalsDesc(incoming);
+  }
+
+  const totalFromServer = Number(signalStats?.total);
+  if (Number.isFinite(totalFromServer) && totalFromServer <= incoming.length) {
+    return sortSignalsDesc(incoming);
+  }
+
+  const existing = Array.isArray(existingSignals) ? existingSignals : [];
+  const incomingIds = new Set(incoming.map((s) => String(s?.id || '')));
+  let windowFloorMs = Infinity;
+  for (const s of incoming) {
+    const ts = parseTimestampMs(s?.createdAt);
+    if (ts < windowFloorMs) windowFloorMs = ts;
+  }
+
+  const olderKept = existing.filter((s) => {
+    const id = String(s?.id || '');
+    if (!id || incomingIds.has(id) || id.startsWith('sig_init_')) return false;
+    return parseTimestampMs(s?.createdAt) <= windowFloorMs;
+  });
+
+  return sortSignalsDesc([...incoming, ...olderKept]);
+}
+
+export function mergePaginatedSignals(existingSignals, olderPageSignals) {
+  const map = new Map();
+  for (const item of Array.isArray(olderPageSignals) ? olderPageSignals : []) {
+    if (item?.id) map.set(String(item.id), item);
+  }
+  for (const item of Array.isArray(existingSignals) ? existingSignals : []) {
+    if (item?.id) map.set(String(item.id), item);
+  }
+  return sortSignalsDesc(Array.from(map.values()));
+}
+
+export function resolveSignalStats(signals, cloudStats = null, now = new Date()) {
+  const list = Array.isArray(signals) ? signals : [];
+  if (
+    cloudStats &&
+    Number.isFinite(Number(cloudStats.total)) &&
+    Number.isFinite(Number(cloudStats.weekly))
+  ) {
+    const total = Math.max(0, Math.floor(Number(cloudStats.total)), list.length);
+    const weekly = Math.max(0, Math.floor(Number(cloudStats.weekly)));
+    const hasMore = Boolean(cloudStats.hasMore) && total > list.length;
+    return { total, weekly, hasMore };
+  }
+
+  const weekCutoff = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+  let weekly = 0;
+  for (const s of list) {
+    const ts = parseTimestampMs(s?.createdAt);
+    if (ts > 0 && ts >= weekCutoff) {
+      weekly += 1;
+    }
+  }
+  return {
+    total: list.length,
+    weekly,
+    hasMore: false
+  };
+}
+
+export function computeAdaptivePollInterval({
+  nowMs = Date.now(),
+  lastActivityAtMs = 0,
+  activeIntervalMs = ACTIVE_SYNC_INTERVAL_MS,
+  idleIntervalMs = IDLE_SYNC_INTERVAL_MS,
+  activeWindowMs = ACTIVE_SYNC_WINDOW_MS
+} = {}) {
+  if (lastActivityAtMs > 0 && nowMs >= lastActivityAtMs && nowMs - lastActivityAtMs < activeWindowMs) {
+    return activeIntervalMs;
+  }
+  return idleIntervalMs;
+}
+
+export function trimSignalsForStorage(signals, maxCount = SIGNAL_LOCAL_CACHE_LIMIT) {
+  if (!Array.isArray(signals)) return [];
+  const limit = Math.max(1, Number(maxCount) || SIGNAL_LOCAL_CACHE_LIMIT);
+  return signals.slice(0, limit);
+}
