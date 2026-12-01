@@ -408,6 +408,42 @@ export class CloudBridge {
     return this.#request('/signals/recall', { method: 'POST', body: JSON.stringify({ id }) });
   }
 
+  async reactToSignal(id, emoji) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
+    return this.#request('/signals/react', { method: 'POST', body: JSON.stringify({ id, emoji }) });
+  }
+
+  async markSignalsRead(upTo = '') {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/signals/read', {
+      method: 'POST',
+      body: JSON.stringify(upTo ? { upTo } : {})
+    });
+  }
+
+  async saveSignalPresets(presets) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true, customPresets: presets };
+    return this.#request('/settings/signal-presets', {
+      method: 'POST',
+      body: JSON.stringify({ presets })
+    });
+  }
+
+  async scheduleSignal(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
+    return this.#request('/signals/schedule', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async cancelScheduledSignal(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/signals/schedule/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
   async pushHugBack(id) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
     this.markActive();
