@@ -47,7 +47,7 @@
   </script>
 
   <link rel="stylesheet" href="./assets/css/main.css">
-  <link rel="stylesheet" href="./assets/css/entrance.css">
+  <link rel="stylesheet" href="./assets/css/entrance.css?v=5">
 </head>
 <body data-theme="dark" class="min-h-screen flex flex-col selection:bg-amber-400 selection:text-black">
 
@@ -315,6 +315,8 @@
         许金阳与渐姝君的双城记——从京沪线到徐连线，<br class="hidden sm:inline">
         把每一次漫长的高铁车程，都酿成小狗和小猪相见时的星光。
       </p>
+
+      <button id="reopenAlbumCover" class="cover-reopen" type="button" aria-haspopup="dialog" hidden>重看封面</button>
 
       <!-- Live Counters Grid -->
       <div class="w-full max-w-4xl grid grid-cols-1 md:grid-cols-3 gap-4 text-left">
@@ -1277,6 +1279,7 @@
     </section>
   </div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/modules/entrance.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=5"></script>
 </body>
 </html>

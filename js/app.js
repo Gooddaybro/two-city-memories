@@ -19,8 +19,6 @@ import { initLettersModule } from './modules/letters.js';
 import { initSignalsModule } from './modules/signals.js';
 import { initCapsulesModule } from './modules/capsules.js';
 import { initAssistantModule } from './modules/assistant.js';
-import { initVinylModule } from './modules/vinyl.js';
-import { initAlbumCover } from './modules/entrance.js';
 import { initScrollReveal } from './modules/effects.js';
 
 function registerServiceWorker() {
@@ -65,8 +63,6 @@ function bootstrap() {
   initStarfieldCanvas();
   initMobileBottomNav();
   initScrollReveal();
-  const player = initVinylModule();
-  initAlbumCover(player);
 
   const signals = initSignalsModule(store, cloud);
   const counters = initCountersModule(store, cloud, {

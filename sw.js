@@ -5,7 +5,7 @@ const CORE_ASSETS = [
   './index.html',
   './manifest.json',
   './assets/css/main.css',
-  './assets/css/entrance.css',
+  './assets/css/entrance.css?v=5',
   './images/01_jinan_baotuquan.webp',
   './images/02_lianyungang_sea.webp',
   './assets/audio/our-song.mp3',
@@ -19,7 +19,7 @@ const CORE_ASSETS = [
   './js/schema.js',
   './js/store.js',
   './js/cloud.js',
-  './js/app.js',
+  './js/app.js?v=5',
   './js/utils/stage2-logic.js',
   './js/utils/stage3-logic.js',
   './js/utils/stage4-agent-logic.js',
@@ -38,7 +38,7 @@ const CORE_ASSETS = [
   './js/modules/wishlist.js',
   './js/modules/letters.js',
   './js/modules/vinyl.js',
-  './js/modules/entrance.js',
+  './js/modules/entrance.js?v=5',
   './js/modules/effects.js'
 ];
 
@@ -46,7 +46,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS))
+      .then((cache) => cache.addAll(CORE_ASSETS.map((path) => new Request(
+        new URL(path, self.location.href), { cache: 'reload' }
+      ))))
       .then(() => self.skipWaiting())
   );
 });
