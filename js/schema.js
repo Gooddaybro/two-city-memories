@@ -4,6 +4,7 @@ import {
   CITY_COORDS,
   DEFAULT_STATE
 } from '../data/defaults.js';
+import { normalizeSignalNote, SIGNAL_NOTE_MAX_LENGTH } from './utils/stage5-signal-logic.js';
 
 export { SCHEMA_VERSION, CORE_WISH_TEXT };
 
@@ -226,12 +227,24 @@ function normalizeSignal(item, idx) {
     presetId: typeof src.presetId === 'string' && src.presetId.trim() ? src.presetId.trim() : 'miss',
     icon: typeof src.icon === 'string' && src.icon.trim() ? src.icon.trim() : '🐾',
     label: typeof src.label === 'string' && src.label.trim() ? src.label.trim() : '突然想你',
-    note: typeof src.note === 'string' ? src.note.trim().slice(0, 80) : '',
+    note: typeof src.note === 'string' ? normalizeSignalNote(src.note, SIGNAL_NOTE_MAX_LENGTH) : '',
     createdAt:
       typeof src.createdAt === 'string' && src.createdAt.trim()
         ? src.createdAt.trim()
         : new Date().toISOString(),
     huggedBack: Boolean(src.huggedBack)
+  };
+}
+
+function normalizeSignalStats(input) {
+  if (!isPlainObject(input)) return null;
+  const total = Number(input.total);
+  const weekly = Number(input.weekly);
+  if (!Number.isFinite(total) || !Number.isFinite(weekly)) return null;
+  return {
+    total: Math.max(0, Math.floor(total)),
+    weekly: Math.max(0, Math.floor(weekly)),
+    hasMore: Boolean(input.hasMore)
   };
 }
 
@@ -365,6 +378,7 @@ export function normalizeState(input) {
     signals: Array.isArray(input.signals)
       ? input.signals.map(normalizeSignal)
       : defaults.signals,
+    signalStats: normalizeSignalStats(input.signalStats),
     capsules: Array.isArray(input.capsules)
       ? input.capsules.map(normalizeCapsule)
       : defaults.capsules,

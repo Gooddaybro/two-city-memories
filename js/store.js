@@ -4,6 +4,7 @@ import {
   migrateLegacyStorage,
   migrateBackupPayload
 } from './schema.js';
+import { trimSignalsForStorage, SIGNAL_LOCAL_CACHE_LIMIT } from './utils/stage5-signal-logic.js';
 
 export const STORAGE_KEY_V2 = 'two_city_memories_v2';
 export const THEME_KEY = 'bj_lyg_theme';
@@ -87,7 +88,11 @@ export class MemoryStore {
   }
 
   #persist(nextState) {
-    safeSet(this.storage, STORAGE_KEY_V2, JSON.stringify(nextState));
+    const toStore =
+      Array.isArray(nextState?.signals) && nextState.signals.length > SIGNAL_LOCAL_CACHE_LIMIT
+        ? { ...nextState, signals: trimSignalsForStorage(nextState.signals, SIGNAL_LOCAL_CACHE_LIMIT) }
+        : nextState;
+    safeSet(this.storage, STORAGE_KEY_V2, JSON.stringify(toStore));
   }
 
   #notify() {
@@ -148,6 +153,7 @@ export class MemoryStore {
     return this.update((draft) => {
       draft.moods = defaults.moods;
       draft.signals = [];
+      draft.signalStats = null;
       draft.capsules = [];
       draft.cloudPhotos = [];
       draft.wishes = defaults.wishes.slice(0, 1);

@@ -31,6 +31,9 @@ import {
   buildBarkUrl,
   truncateBarkBody
 } from '../supabase/functions/two-city-api/bark.ts';
+import { createDefaultState, normalizeState } from '../js/schema.js';
+import { STORAGE_KEY_V2, MemoryStore } from '../js/store.js';
+import { applyCloudSyncDraft, computeCloudSyncFingerprint } from '../js/utils/stage3-logic.js';
 
 test('M5.1 constants define expected limits and polling intervals', () => {
   assert.equal(SIGNAL_NOTE_MAX_LENGTH, 300);
@@ -284,4 +287,72 @@ test('backend bark helpers build deep links and safely truncate >240-char bodies
   const preview = truncateBarkBody(longBody);
   assert.ok(preview.length <= 240);
   assert.ok(preview.endsWith('…（点开看全文）'));
+});
+
+test('normalizeState preserves 250-char multi-line signal notes and normalizes signalStats', () => {
+  const longMultiline = `${'想'.repeat(120)}\r\n${'你'.repeat(129)}`;
+  const normalized = normalizeState({
+    signals: [{ id: 'sig_long', from: 'lyg', note: longMultiline, createdAt: '2026-12-01T14:00:00Z' }],
+    signalStats: { total: 68, weekly: 29, hasMore: true }
+  });
+
+  assert.equal(normalized.signals[0].note.length, 250);
+  assert.ok(normalized.signals[0].note.includes('\n'));
+  assert.deepEqual(normalized.signalStats, { total: 68, weekly: 29, hasMore: true });
+});
+
+test('MemoryStore keeps all 85 paginated signals in memory while persisting only newest 60 to storage', () => {
+  const backing = new Map();
+  const fakeStorage = {
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => backing.set(k, String(v)),
+    removeItem: (k) => backing.delete(k)
+  };
+  const store = new MemoryStore(fakeStorage);
+  const manySignals = Array.from({ length: 85 }, (_, idx) => ({
+    id: `sig_${idx}`,
+    from: idx % 2 === 0 ? 'beijing' : 'lyg',
+    note: `第 ${idx} 条回忆`,
+    createdAt: new Date(Date.UTC(2026, 11, 1, 12, 0, 0) - idx * 60_000).toISOString()
+  }));
+
+  store.update((draft) => {
+    draft.signals = manySignals;
+    draft.signalStats = { total: 120, weekly: 40, hasMore: true };
+  });
+
+  assert.equal(store.getState().signals.length, 85);
+  const persisted = JSON.parse(fakeStorage.getItem(STORAGE_KEY_V2));
+  assert.equal(persisted.signals.length, 60);
+  assert.equal(persisted.signals[0].id, 'sig_0');
+  assert.equal(persisted.signalStats.total, 120);
+});
+
+test('applyCloudSyncDraft preserves older paginated signals when preserveOlder is true and tracks signalStats in fingerprint', () => {
+  const draft = createDefaultState();
+  draft.signals = [
+    { id: 'sig_30', from: 'beijing', note: '最新', huggedBack: false, createdAt: '2026-12-01T12:00:00Z' },
+    { id: 'sig_10', from: 'lyg', note: '较早历史页', huggedBack: true, createdAt: '2026-11-20T09:00:00Z' }
+  ];
+
+  const fpBefore = computeCloudSyncFingerprint(draft);
+  applyCloudSyncDraft(
+    draft,
+    {
+      signals: [
+        { id: 'sig_31', from: 'lyg', note: '刚发的', huggedBack: false, createdAt: '2026-12-01T13:00:00Z' },
+        { id: 'sig_30', from: 'beijing', note: '最新', huggedBack: true, createdAt: '2026-12-01T12:00:00Z' }
+      ],
+      signalStats: { total: 42, weekly: 16, hasMore: true }
+    },
+    { preserveOlder: true }
+  );
+
+  assert.deepEqual(
+    draft.signals.map((s) => s.id),
+    ['sig_31', 'sig_30', 'sig_10']
+  );
+  assert.equal(draft.signals.find((s) => s.id === 'sig_30').huggedBack, true);
+  assert.deepEqual(draft.signalStats, { total: 42, weekly: 16, hasMore: true });
+  assert.notEqual(computeCloudSyncFingerprint(draft), fpBefore);
 });

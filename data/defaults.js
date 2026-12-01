@@ -368,6 +368,7 @@ export const DEFAULT_STATE = {
       huggedBack: false
     }
   ],
+  signalStats: null,
   capsules: [
     {
       id: 'cap_init_1',

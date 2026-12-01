@@ -6,12 +6,17 @@ import {
   applyCloudSyncDraft
 } from './utils/stage3-logic.js';
 import { createSseParser, deriveAgentBaseUrl } from './utils/stage4-agent-logic.js';
+import {
+  ACTIVE_SYNC_INTERVAL_MS,
+  IDLE_SYNC_INTERVAL_MS,
+  computeAdaptivePollInterval
+} from './utils/stage5-signal-logic.js';
 import { normalizeState } from './schema.js';
 
 const IDENTITY_KEY = 'two_city_identity_v1';
 const CUSTOM_API_KEY = 'two_city_cloud_api_override_v1';
 const CUSTOM_AGENT_API_KEY = 'two_city_agent_api_override_v1';
-const DEFAULT_POLL_INTERVAL_MS = 45_000;
+const DEFAULT_POLL_INTERVAL_MS = IDLE_SYNC_INTERVAL_MS;
 
 export class CloudBridge {
   constructor(store) {
@@ -21,9 +26,12 @@ export class CloudBridge {
     this.lastSyncAt = null;
     this.online = false;
     this.authExpired = false;
+    this.hasPaginatedHistory = false;
     this._syncPromise = null;
     this._pollTimer = null;
     this._pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
+    this._lastActivityAt = 0;
+    this._autoSyncActive = false;
     this._lifecycleBound = false;
   }
 
@@ -107,6 +115,7 @@ export class CloudBridge {
     this.online = false;
     this.lastSyncAt = null;
     this.authExpired = Boolean(expired);
+    this.hasPaginatedHistory = false;
     if (clearPrivate && this.isCloudConfigured()) {
       this.store.clearPrivateCache?.();
     }
@@ -219,7 +228,7 @@ export class CloudBridge {
 
         const currentState = this.store.getState();
         const candidateDraft = JSON.parse(JSON.stringify(currentState));
-        applyCloudSyncDraft(candidateDraft, data);
+        applyCloudSyncDraft(candidateDraft, data, { preserveOlder: this.hasPaginatedHistory });
         const normalizedCandidate = normalizeState(candidateDraft);
 
         const changed =
@@ -228,7 +237,7 @@ export class CloudBridge {
 
         if (changed) {
           this.store.update((draft) => {
-            applyCloudSyncDraft(draft, data);
+            applyCloudSyncDraft(draft, data, { preserveOlder: this.hasPaginatedHistory });
           });
         }
 
@@ -255,43 +264,76 @@ export class CloudBridge {
     return this._syncPromise;
   }
 
+  markActive() {
+    this._lastActivityAt = Date.now();
+    if (this._autoSyncActive) {
+      this.#scheduleNextPoll();
+    }
+  }
+
+  getCurrentPollIntervalMs() {
+    return computeAdaptivePollInterval({
+      nowMs: Date.now(),
+      lastActivityAtMs: this._lastActivityAt,
+      activeIntervalMs: ACTIVE_SYNC_INTERVAL_MS,
+      idleIntervalMs: this._pollIntervalMs
+    });
+  }
+
+  #scheduleNextPoll() {
+    if (this._pollTimer) {
+      window.clearTimeout(this._pollTimer);
+      this._pollTimer = null;
+    }
+    if (!this._autoSyncActive) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+
+    const delay = this.getCurrentPollIntervalMs();
+    this._pollTimer = window.setTimeout(async () => {
+      this._pollTimer = null;
+      if (
+        this._autoSyncActive &&
+        document.visibilityState === 'visible' &&
+        navigator.onLine !== false &&
+        this.isPrivateUnlocked()
+      ) {
+        await this.syncFromCloud();
+      }
+      if (this._autoSyncActive && document.visibilityState === 'visible') {
+        this.#scheduleNextPoll();
+      }
+    }, delay);
+  }
+
   startAutoSync(intervalMs = DEFAULT_POLL_INTERVAL_MS) {
     if (!this.isCloudConfigured()) return;
     this._pollIntervalMs = Math.max(15_000, Number(intervalMs) || DEFAULT_POLL_INTERVAL_MS);
-
-    const scheduleTimer = () => {
-      this.stopAutoSync();
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      this._pollTimer = window.setInterval(() => {
-        if (
-          document.visibilityState === 'visible' &&
-          navigator.onLine !== false &&
-          this.isPrivateUnlocked()
-        ) {
-          this.syncFromCloud();
-        }
-      }, this._pollIntervalMs);
-    };
+    this._autoSyncActive = true;
 
     if (this.isPrivateUnlocked()) {
       this.syncFromCloud();
     }
-    scheduleTimer();
+    this.#scheduleNextPoll();
 
     if (!this._lifecycleBound && typeof document !== 'undefined') {
       this._lifecycleBound = true;
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
+          this._lastActivityAt = Date.now();
           if (this.isPrivateUnlocked()) {
             this.syncFromCloud();
           }
-          scheduleTimer();
-        } else {
-          this.stopAutoSync();
+          if (this._autoSyncActive) {
+            this.#scheduleNextPoll();
+          }
+        } else if (this._pollTimer) {
+          window.clearTimeout(this._pollTimer);
+          this._pollTimer = null;
         }
       });
       window.addEventListener('online', () => {
         if (document.visibilityState === 'visible' && this.isPrivateUnlocked()) {
+          this.markActive();
           this.syncFromCloud();
         }
       });
@@ -299,10 +341,29 @@ export class CloudBridge {
   }
 
   stopAutoSync() {
+    this._autoSyncActive = false;
     if (this._pollTimer) {
-      window.clearInterval(this._pollTimer);
+      window.clearTimeout(this._pollTimer);
       this._pollTimer = null;
     }
+  }
+
+  async fetchSignalsPage({ before = '', limit = 30, from = '', q = '', sid = '' } = {}) {
+    if (!this.isCloudConfigured() || !this.identity?.token) {
+      return { localOnly: true, signals: [], hasMore: false, nextCursor: null };
+    }
+    const qs = new URLSearchParams();
+    if (sid) {
+      qs.set('sid', String(sid));
+    } else {
+      if (before) qs.set('before', String(before));
+      if (limit) qs.set('limit', String(limit));
+      if (from === 'beijing' || from === 'lyg') qs.set('from', from);
+      if (q) qs.set('q', String(q).trim().slice(0, 30));
+    }
+    this.markActive();
+    const queryStr = qs.toString();
+    return this.#request(`/signals${queryStr ? `?${queryStr}` : ''}`, { method: 'GET' });
   }
 
   async pushNextMeet(nextMeet) {
@@ -317,11 +378,13 @@ export class CloudBridge {
 
   async pushSignal(signalPayload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
     return this.#request('/signals', { method: 'POST', body: JSON.stringify(signalPayload) });
   }
 
   async pushHugBack(id) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
     return this.#request('/signals/hug', { method: 'POST', body: JSON.stringify({ id }) });
   }
 

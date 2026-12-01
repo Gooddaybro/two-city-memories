@@ -1,3 +1,9 @@
+import {
+  mergeSyncedSignals,
+  buildBarkDeepLink,
+  formatBarkPreviewBody
+} from './stage5-signal-logic.js';
+
 export const MOOD_PRESETS = [
   { id: 'lab', icon: '🔬', label: '实验室搬砖', defaultNote: '在认真做实验，抽空想你一下' },
   { id: 'sea', icon: '🌊', label: '看海吹风', defaultNote: '海风很温柔，好想和你一起走' },
@@ -66,6 +72,7 @@ export function computeCloudSyncFingerprint(state) {
     moods: s.moods || null,
     wishes: Array.isArray(s.wishes) ? s.wishes : [],
     signals: Array.isArray(s.signals) ? s.signals : [],
+    signalStats: s.signalStats || null,
     capsules: Array.isArray(s.capsules) ? s.capsules : [],
     // Exclude rotating signed URL (`path`) so 45s silent polling never re-renders gallery unnecessarily
     cloudPhotos: Array.isArray(s.cloudPhotos)
@@ -94,7 +101,7 @@ export function computeCloudSyncFingerprint(state) {
   });
 }
 
-export function applyCloudSyncDraft(draft, data) {
+export function applyCloudSyncDraft(draft, data, { preserveOlder = false } = {}) {
   if (!draft || !data) return;
   if (data.nextMeet?.date) {
     draft.nextMeet = {
@@ -106,7 +113,19 @@ export function applyCloudSyncDraft(draft, data) {
   if (data.moods?.beijing) draft.moods.beijing = data.moods.beijing;
   if (data.moods?.lyg) draft.moods.lyg = data.moods.lyg;
   if (Array.isArray(data.wishes)) draft.wishes = data.wishes;
-  if (Array.isArray(data.signals)) draft.signals = data.signals;
+  if (Array.isArray(data.signals)) {
+    draft.signals = mergeSyncedSignals(draft.signals, data.signals, {
+      preserveOlder,
+      signalStats: data.signalStats || null
+    });
+  }
+  if (data.signalStats && typeof data.signalStats === 'object') {
+    draft.signalStats = {
+      total: Number(data.signalStats.total) || 0,
+      weekly: Number(data.signalStats.weekly) || 0,
+      hasMore: Boolean(data.signalStats.hasMore)
+    };
+  }
   if (Array.isArray(data.capsules)) draft.capsules = data.capsules;
   if (Array.isArray(data.cloudPhotos)) draft.cloudPhotos = data.cloudPhotos;
   if (data.letters?.beijing?.text) {
@@ -340,16 +359,18 @@ export function buildBarkPushPayload({
   title = '双城秘密基地提醒',
   body = '',
   sound = 'bell',
-  siteUrl = 'https://gooddaybro.github.io/two-city-memories/'
+  siteUrl = 'https://gooddaybro.github.io/two-city-memories/',
+  target = '',
+  params = {}
 }) {
   const cleanUrl = siteUrl.endsWith('/') ? siteUrl : `${siteUrl}/`;
   return {
     targetPartner: sender === 'beijing' ? 'lyg' : 'beijing',
     title: String(title).slice(0, 64),
-    body: String(body).slice(0, 200),
+    body: formatBarkPreviewBody(body),
     group: '双城秘密基地',
     sound,
     icon: `${cleanUrl}assets/icons/icon-192.png`,
-    url: cleanUrl
+    url: target ? buildBarkDeepLink(cleanUrl, target, params) : cleanUrl
   };
 }
