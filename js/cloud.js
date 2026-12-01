@@ -382,6 +382,32 @@ export class CloudBridge {
     return this.#request('/signals', { method: 'POST', body: JSON.stringify(signalPayload) });
   }
 
+  async uploadSignalImage({ blob, mimeType = 'image/jpeg' }) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    const signed = await this.#request('/signals/upload-url', {
+      method: 'POST',
+      body: JSON.stringify({ mimeType })
+    });
+    const uploadResp = await fetch(signed.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': signed.contentType || mimeType || 'image/jpeg',
+        'x-upsert': 'false'
+      },
+      body: blob
+    });
+    if (!uploadResp.ok) {
+      throw new Error(`附图上传失败 (${uploadResp.status})`);
+    }
+    return { ok: true, id: signed.id, storagePath: signed.storagePath };
+  }
+
+  async recallSignal(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
+    return this.#request('/signals/recall', { method: 'POST', body: JSON.stringify({ id }) });
+  }
+
   async pushHugBack(id) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
     this.markActive();

@@ -56,7 +56,10 @@ function blobToDataUrl(blob) {
   });
 }
 
-export async function compressImageFile(file, { maxDimension = 1600, quality = 0.82 } = {}) {
+export async function compressImageFile(
+  file,
+  { maxDimension = 1600, quality = 0.82, preferMimeType = 'image/webp' } = {}
+) {
   if (!file) throw new Error('请选择要上传的照片');
 
   let source = null;
@@ -91,15 +94,24 @@ export async function compressImageFile(file, { maxDimension = 1600, quality = 0
 
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('浏览器 Canvas 初始化失败');
+    if (preferMimeType === 'image/jpeg') {
+      ctx.fillStyle = '#0f1420';
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.drawImage(source, 0, 0, width, height);
 
-    let blob = await canvasToBlob(canvas, 'image/webp', quality);
-    let mimeType = 'image/webp';
+    let blob = null;
+    let mimeType = preferMimeType === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
 
-    // Some browsers silently fall back to image/png if WebP encoding is unsupported
-    if (!blob || blob.type !== 'image/webp') {
-      blob = await canvasToBlob(canvas, 'image/jpeg', Math.min(0.88, quality + 0.04));
-      mimeType = 'image/jpeg';
+    if (mimeType === 'image/jpeg') {
+      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    } else {
+      blob = await canvasToBlob(canvas, 'image/webp', quality);
+      // Some browsers silently fall back to image/png if WebP encoding is unsupported
+      if (!blob || blob.type !== 'image/webp') {
+        blob = await canvasToBlob(canvas, 'image/jpeg', Math.min(0.88, quality + 0.04));
+        mimeType = 'image/jpeg';
+      }
     }
 
     if (!blob) {
