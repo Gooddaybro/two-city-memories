@@ -357,3 +357,56 @@ export function validateDeliverAt(isoStr, now = new Date()) {
   }
   return { ok: true, iso: new Date(ms).toISOString() };
 }
+
+export function buildShortcutQuickEndpoint(apiBaseUrl) {
+  const clean = String(apiBaseUrl || '').trim().replace(/\/+$/, '');
+  return clean ? `${clean}/signals/quick` : '';
+}
+
+export function buildShortcutTemplates({ token = '<先点击上方生成专属密钥>', partnerNick = 'TA' } = {}) {
+  const safeToken = String(token || '<先点击上方生成专属密钥>').trim();
+  return [
+    {
+      id: 'prompt_note',
+      title: `💬 弹窗输字给${partnerNick}发纸条`,
+      desc: '配合 iOS「请求输入」动作，锁屏点一下弹窗打句话直达对方手机（深夜自动静默）',
+      json: JSON.stringify(
+        {
+          token: safeToken,
+          note: '（在快捷指令里替换为「提供的输入」变量）',
+          urgency: 'auto'
+        },
+        null,
+        2
+      )
+    },
+    {
+      id: 'one_tap_miss',
+      title: `🐾 零输入一键「想${partnerNick}了」`,
+      desc: '不用打字，锁屏点一下直接发送预设暗号并写入心跳墙',
+      json: JSON.stringify(
+        {
+          token: safeToken,
+          preset: 'miss',
+          urgency: 'auto'
+        },
+        null,
+        2
+      )
+    },
+    {
+      id: 'urgent_call',
+      title: `🚨 紧急呼叫${partnerNick}（响铃 30 秒）`,
+      desc: '有急事找人时一键触发连续响铃（5 分钟冷却保护）',
+      json: JSON.stringify(
+        {
+          token: safeToken,
+          note: '快看手机！有急事找你~',
+          urgency: 'urgent'
+        },
+        null,
+        2
+      )
+    }
+  ];
+}

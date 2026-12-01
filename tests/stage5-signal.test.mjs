@@ -23,6 +23,8 @@ import {
   normalizeCustomPresets,
   computeSchedulePresetTime,
   validateDeliverAt,
+  buildShortcutQuickEndpoint,
+  buildShortcutTemplates,
   formatBarkPreviewBody,
   buildBarkDeepLink,
   parseSignalDeepLink,
@@ -53,6 +55,15 @@ import {
   buildBarkRecallBody,
   getPartnerBarkIconUrl
 } from '../supabase/functions/two-city-api/bark.ts';
+import {
+  SHORTCUT_TOKEN_PREFIX,
+  isShortcutTokenFormat,
+  maskShortcutToken,
+  hashShortcutToken,
+  generateShortcutToken,
+  resolveShortcutUrgency,
+  formatQuickSendSuccessMessage
+} from '../supabase/functions/two-city-api/shortcuts.ts';
 import { createDefaultState, normalizeState } from '../js/schema.js';
 import { STORAGE_KEY_V2, MemoryStore } from '../js/store.js';
 import { applyCloudSyncDraft, computeCloudSyncFingerprint } from '../js/utils/stage3-logic.js';
@@ -678,4 +689,46 @@ test('M5.3 normalizeState and applyCloudSyncDraft preserve replyPreview, reactio
   assert.equal(normalized.customPresets[0].label, '想喝奶茶');
   assert.equal(normalized.scheduledSignals.length, 1);
   assert.notEqual(computeCloudSyncFingerprint(normalized), fp1);
+});
+
+test('M5.4 shortcut token generation, format validation, masking, SHA-256 hashing, and auto quiet-hours urgency', async () => {
+  assert.equal(SHORTCUT_TOKEN_PREFIX, 'tcsk_');
+  const tok1 = generateShortcutToken();
+  const tok2 = generateShortcutToken();
+  assert.notEqual(tok1, tok2);
+  assert.equal(isShortcutTokenFormat(tok1), true);
+  assert.equal(isShortcutTokenFormat('invalid_token'), false);
+  assert.equal(isShortcutTokenFormat('tcsk_short'), false);
+
+  const masked = maskShortcutToken(tok1);
+  assert.ok(masked.startsWith('tcsk_'));
+  assert.ok(masked.includes('••••'));
+  assert.equal(masked.length < tok1.length, true);
+
+  const h1 = await hashShortcutToken(tok1);
+  const h1Again = await hashShortcutToken(tok1);
+  const h2 = await hashShortcutToken(tok2);
+  assert.equal(h1.length, 64);
+  assert.equal(h1, h1Again);
+  assert.notEqual(h1, h2);
+
+  // Auto urgency respects Beijing quiet hours (23:30-07:30)
+  assert.equal(resolveShortcutUrgency('auto', new Date('2026-12-01T16:00:00Z')), 'quiet'); // 00:00 BJ
+  assert.equal(resolveShortcutUrgency('', new Date('2026-12-01T06:00:00Z')), 'normal'); // 14:00 BJ
+  assert.equal(resolveShortcutUrgency('urgent', new Date('2026-12-01T16:00:00Z')), 'urgent');
+
+  const msg = formatQuickSendSuccessMessage({ targetName: '渐姝君', targetNick: '小猪', urgency: 'quiet', barkSent: true });
+  assert.ok(msg.includes('渐姝君') && msg.includes('静默'));
+});
+
+test('M5.4 frontend shortcut endpoint and 3 iOS Shortcuts JSON templates build cleanly', () => {
+  const endpoint = buildShortcutQuickEndpoint('https://demo.supabase.co/functions/v1/two-city-api/');
+  assert.equal(endpoint, 'https://demo.supabase.co/functions/v1/two-city-api/signals/quick');
+
+  const templates = buildShortcutTemplates({ token: 'tcsk_demo1234', partnerNick: '小猪' });
+  assert.equal(templates.length, 3);
+  assert.ok(templates[0].json.includes('"note"'));
+  assert.ok(templates[0].json.includes('tcsk_demo1234'));
+  assert.ok(templates[1].json.includes('"preset"'));
+  assert.ok(templates[2].json.includes('"urgent"'));
 });
