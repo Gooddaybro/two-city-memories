@@ -83,10 +83,26 @@ export function computeCloudSyncFingerprint(state) {
           createdAt: sig.createdAt,
           urgency: sig.urgency || 'normal',
           imagePath: sig.imagePath || '',
-          isSpoiler: Boolean(sig.isSpoiler)
+          isSpoiler: Boolean(sig.isSpoiler),
+          replyToId: sig.replyToId || null,
+          replyPreview: sig.replyPreview || null,
+          reactions: Array.isArray(sig.reactions) ? sig.reactions : [],
+          readAt: sig.readAt || null
         }))
       : [],
     signalStats: s.signalStats || null,
+    customPresets: Array.isArray(s.customPresets) ? s.customPresets : null,
+    scheduledSignals: Array.isArray(s.scheduledSignals)
+      ? s.scheduledSignals.map((sch) => ({
+          id: sch.id,
+          note: sch.note,
+          deliverAt: sch.deliverAt,
+          status: sch.status,
+          urgency: sch.urgency || 'normal',
+          imagePath: sch.imagePath || '',
+          isSpoiler: Boolean(sch.isSpoiler)
+        }))
+      : [],
     capsules: Array.isArray(s.capsules) ? s.capsules : [],
     // Exclude rotating signed URL (`path`) so 45s silent polling never re-renders gallery unnecessarily
     cloudPhotos: Array.isArray(s.cloudPhotos)
@@ -139,6 +155,12 @@ export function applyCloudSyncDraft(draft, data, { preserveOlder = false } = {})
       weekly: Number(data.signalStats.weekly) || 0,
       hasMore: Boolean(data.signalStats.hasMore)
     };
+  }
+  if (Array.isArray(data.customPresets)) {
+    draft.customPresets = data.customPresets.length ? data.customPresets : null;
+  }
+  if (Array.isArray(data.scheduledSignals)) {
+    draft.scheduledSignals = data.scheduledSignals;
   }
   if (Array.isArray(data.capsules)) draft.capsules = data.capsules;
   if (Array.isArray(data.cloudPhotos)) draft.cloudPhotos = data.cloudPhotos;

@@ -10,11 +10,19 @@ import {
   ACTIVE_SYNC_WINDOW_MS,
   SIGNAL_URGENCIES,
   URGENT_COOLDOWN_MS,
+  SIGNAL_REACTION_EMOJIS,
+  MAX_CUSTOM_PRESETS,
   normalizeSignalNote,
   normalizeUrgency,
   isBeijingQuietHours,
   resolveDefaultUrgency,
   extractCopyableSnippet,
+  normalizeReactions,
+  toggleReactionList,
+  normalizeReplyPreview,
+  normalizeCustomPresets,
+  computeSchedulePresetTime,
+  validateDeliverAt,
   formatBarkPreviewBody,
   buildBarkDeepLink,
   parseSignalDeepLink,
@@ -33,6 +41,9 @@ import {
   buildSignalsQueryPath,
   buildSignalsCountPath,
   isMissingColumnError,
+  isMissingRelationError,
+  toggleReactionRows,
+  sanitizeCustomPresets,
   mapSignalRow
 } from '../supabase/functions/two-city-api/signals.ts';
 import {
@@ -284,7 +295,11 @@ test('backend signals helpers parse Content-Range, sanitize search, build query 
     urgency: 'normal',
     imagePath: '',
     imageUrl: '',
-    isSpoiler: false
+    isSpoiler: false,
+    replyToId: null,
+    replyPreview: null,
+    reactions: [],
+    readAt: null
   });
 });
 
@@ -525,4 +540,142 @@ test('M5.2 normalizeState preserves signal M5.2 fields and sync fingerprint igno
 
   s2.signals[0].isSpoiler = false;
   assert.notEqual(computeCloudSyncFingerprint(s1), computeCloudSyncFingerprint(s2));
+});
+
+test('M5.3 reactions toggle cleanly per partner and allow both partners to share the same emoji', () => {
+  assert.deepEqual(SIGNAL_REACTION_EMOJIS, ['🫂', '💓', '🥹', '😂', '🍜', '🔥']);
+
+  const r1 = toggleReactionList([], '💓', 'lyg', '2026-12-01T12:00:00Z');
+  assert.equal(r1.added, true);
+  assert.equal(r1.reactions.length, 1);
+  assert.deepEqual(r1.reactions[0], { emoji: '💓', by: 'lyg', at: '2026-12-01T12:00:00Z' });
+
+  const r2 = toggleReactionList(r1.reactions, '💓', 'beijing', '2026-12-01T12:01:00Z');
+  assert.equal(r2.added, true);
+  assert.equal(r2.reactions.length, 2);
+
+  const r3 = toggleReactionList(r2.reactions, '💓', 'lyg', '2026-12-01T12:02:00Z');
+  assert.equal(r3.added, false);
+  assert.equal(r3.reactions.length, 1);
+  assert.equal(r3.reactions[0].by, 'beijing');
+
+  assert.equal(normalizeReactions([{ emoji: 'invalid', by: 'lyg' }, { emoji: '🔥', by: 'beijing' }]).length, 1);
+});
+
+test('M5.3 custom presets normalization and schedule time computation handle Beijing timezone and bounds', () => {
+  assert.equal(MAX_CUSTOM_PRESETS, 8);
+  const cleaned = normalizeCustomPresets([
+    { id: 'p1', icon: '🧪', label: '实验救命', defaultNote: '快来安慰我', urgency: 'urgent', sound: 'alarm' },
+    { id: 'p2', icon: '', label: '   ', defaultNote: 'ignored' }
+  ]);
+  assert.equal(cleaned.length, 1);
+  assert.equal(cleaned[0].label, '实验救命');
+  assert.equal(cleaned[0].urgency, 'urgent');
+  assert.equal(normalizeCustomPresets([]).length, 4);
+
+  // Reference time: 2026-12-01 20:00 Beijing (12:00 UTC)
+  const now = new Date('2026-12-01T12:00:00Z');
+  const in30m = computeSchedulePresetTime('30m', now);
+  assert.equal(Date.parse(in30m) - now.getTime(), 30 * 60 * 1000);
+
+  const tonight23 = computeSchedulePresetTime('tonight23', now);
+  assert.equal(tonight23, '2026-12-01T15:00:00.000Z'); // 23:00 BJ = 15:00 UTC
+
+  const tomorrow08 = computeSchedulePresetTime('tomorrow08', now);
+  assert.equal(tomorrow08, '2026-12-02T00:00:00.000Z'); // 08:00 BJ next day = 00:00 UTC
+
+  // If already past 23:00 BJ (23:30 BJ = 15:30 UTC), tonight23 wraps to next day 23:00 BJ
+  const late = new Date('2026-12-01T15:30:00Z');
+  assert.equal(computeSchedulePresetTime('tonight23', late), '2026-12-02T15:00:00.000Z');
+
+  assert.equal(validateDeliverAt(new Date(now.getTime() - 10_000).toISOString(), now).ok, false);
+  assert.equal(validateDeliverAt(new Date(now.getTime() + 40 * 24 * 3600 * 1000).toISOString(), now).ok, false);
+  assert.equal(validateDeliverAt(in30m, now).ok, true);
+});
+
+test('M5.3 backend signals helpers handle reactions, presets sanitization, missing relation errors, and M5.3 row mapping', () => {
+  const toggled = toggleReactionRows([], '🫂', 'lyg', '2026-12-01T12:00:00Z');
+  assert.equal(toggled.added, true);
+  assert.equal(toggled.reactions.length, 1);
+
+  const presets = sanitizeCustomPresets([
+    { id: 'c1', icon: '🥟', label: '吃饺子啦', defaultNote: '冬至快乐', urgency: 'quiet', sound: 'silence' }
+  ]);
+  assert.equal(presets.length, 1);
+  assert.equal(presets[0].urgency, 'quiet');
+
+  assert.equal(
+    isMissingRelationError(new Error('DB 404: {"code":"42P01","message":"relation public.scheduled_signals does not exist"}')),
+    true
+  );
+
+  const mapped = mapSignalRow({
+    id: 'sig_m53',
+    from_partner: 'lyg',
+    preset_id: 'custom',
+    icon: '💬',
+    label: '悄悄话',
+    note: '我也想你！',
+    hugged_back: true,
+    urgency: 'normal',
+    image_path: '',
+    is_spoiler: false,
+    reply_to_id: 'sig_prev',
+    reply_preview: { id: 'sig_prev', from: 'beijing', label: '突然想你', note: '想小猪啦' },
+    reactions: [{ emoji: '💓', by: 'beijing', at: '2026-12-01T12:05:00Z' }],
+    read_at: '2026-12-01T12:06:00Z',
+    created_at: '2026-12-01T12:00:00Z'
+  });
+  assert.equal(mapped.replyToId, 'sig_prev');
+  assert.equal(mapped.replyPreview.note, '想小猪啦');
+  assert.equal(mapped.reactions.length, 1);
+  assert.equal(mapped.readAt, '2026-12-01T12:06:00Z');
+});
+
+test('M5.3 normalizeState and applyCloudSyncDraft preserve replyPreview, reactions, readAt, customPresets, and scheduledSignals', () => {
+  const draft = createDefaultState();
+  const fp1 = computeCloudSyncFingerprint(draft);
+
+  applyCloudSyncDraft(draft, {
+    signals: [
+      {
+        id: 'sig_chat_1',
+        from: 'beijing',
+        presetId: 'custom',
+        icon: '💬',
+        label: '悄悄话',
+        note: '晚安小猪',
+        huggedBack: false,
+        replyToId: 'sig_chat_0',
+        replyPreview: normalizeReplyPreview({ id: 'sig_chat_0', from: 'lyg', label: '悄悄话', note: '今天好累' }),
+        reactions: [{ emoji: '🥹', by: 'lyg', at: '2026-12-01T13:00:00Z' }],
+        readAt: '2026-12-01T13:01:00Z',
+        createdAt: '2026-12-01T12:55:00Z'
+      }
+    ],
+    customPresets: [
+      { id: 'cp1', icon: '🧋', label: '想喝奶茶', defaultNote: '明天一起点奶茶', urgency: 'normal', sound: 'bell' }
+    ],
+    scheduledSignals: [
+      {
+        id: 'sch_1',
+        from: 'beijing',
+        icon: '⏰',
+        label: '定时纸条',
+        note: '早安宝贝！',
+        urgency: 'normal',
+        deliverAt: '2026-12-02T00:00:00Z',
+        status: 'pending'
+      }
+    ]
+  });
+
+  const normalized = normalizeState(draft);
+  assert.equal(normalized.signals[0].replyToId, 'sig_chat_0');
+  assert.equal(normalized.signals[0].reactions[0].emoji, '🥹');
+  assert.equal(normalized.signals[0].readAt, '2026-12-01T13:01:00Z');
+  assert.equal(normalized.customPresets.length, 1);
+  assert.equal(normalized.customPresets[0].label, '想喝奶茶');
+  assert.equal(normalized.scheduledSignals.length, 1);
+  assert.notEqual(computeCloudSyncFingerprint(normalized), fp1);
 });

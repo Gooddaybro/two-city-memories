@@ -154,6 +154,7 @@ export class MemoryStore {
       draft.moods = defaults.moods;
       draft.signals = [];
       draft.signalStats = null;
+      draft.scheduledSignals = [];
       draft.capsules = [];
       draft.cloudPhotos = [];
       draft.wishes = defaults.wishes.slice(0, 1);

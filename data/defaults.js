@@ -369,6 +369,8 @@ export const DEFAULT_STATE = {
     }
   ],
   signalStats: null,
+  customPresets: null,
+  scheduledSignals: [],
   capsules: [
     {
       id: 'cap_init_1',

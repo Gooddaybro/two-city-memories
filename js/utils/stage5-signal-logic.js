@@ -5,6 +5,19 @@ export const ACTIVE_SYNC_INTERVAL_MS = 10_000;
 export const IDLE_SYNC_INTERVAL_MS = 45_000;
 export const ACTIVE_SYNC_WINDOW_MS = 3 * 60 * 1000;
 export const URGENT_COOLDOWN_MS = 5 * 60 * 1000;
+export const SIGNAL_REACTION_EMOJIS = ['🫂', '💓', '🥹', '😂', '🍜', '🔥'];
+export const MAX_CUSTOM_PRESETS = 8;
+export const MAX_SCHEDULED_DAYS = 30;
+
+export const DEFAULT_CUSTOM_PRESETS = [
+  { id: 'miss', icon: '🐾', label: '突然想你', defaultNote: '隔着 740 公里突然很想你！', urgency: 'normal', sound: 'bell' },
+  { id: 'eat', icon: '🍜', label: '催你干饭', defaultNote: '再忙也要按时好好吃饭哦！', urgency: 'normal', sound: 'glass' },
+  { id: 'hug', icon: '🫂', label: '远程充能', defaultNote: '发来一个跨越山海的大大抱抱！', urgency: 'normal', sound: 'minuet' },
+  { id: 'night', icon: '🌙', label: '晚安信号', defaultNote: '早点休息别熬夜，晚安好梦~', urgency: 'quiet', sound: 'silence' }
+];
+
+const REACTION_EMOJI_SET = new Set(SIGNAL_REACTION_EMOJIS);
+const VALID_SOUNDS = new Set(['bell', 'glass', 'minuet', 'silence', 'alarm']);
 
 export const SIGNAL_URGENCIES = [
   { id: 'quiet', icon: '🌙', label: '轻悄悄', desc: '静默送达不亮屏不响铃' },
@@ -209,4 +222,138 @@ export function trimSignalsForStorage(signals, maxCount = SIGNAL_LOCAL_CACHE_LIM
   if (!Array.isArray(signals)) return [];
   const limit = Math.max(1, Number(maxCount) || SIGNAL_LOCAL_CACHE_LIMIT);
   return signals.slice(0, limit);
+}
+
+export function normalizeReactions(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const emoji = String(item.emoji || '').trim();
+    const by = item.by === 'lyg' ? 'lyg' : item.by === 'beijing' ? 'beijing' : '';
+    if (!REACTION_EMOJI_SET.has(emoji) || !by) continue;
+    const key = `${emoji}:${by}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      emoji,
+      by,
+      at: typeof item.at === 'string' && item.at.trim() ? item.at.trim() : new Date().toISOString()
+    });
+  }
+  return out;
+}
+
+export function toggleReactionList(list, emoji, partner, nowIso = new Date().toISOString()) {
+  const cleanEmoji = String(emoji || '').trim();
+  const by = partner === 'lyg' ? 'lyg' : partner === 'beijing' ? 'beijing' : '';
+  const current = normalizeReactions(list);
+  if (!REACTION_EMOJI_SET.has(cleanEmoji) || !by) {
+    return { added: false, reactions: current };
+  }
+  const existsIdx = current.findIndex((r) => r.emoji === cleanEmoji && r.by === by);
+  if (existsIdx >= 0) {
+    const next = [...current];
+    next.splice(existsIdx, 1);
+    return { added: false, reactions: next };
+  }
+  return {
+    added: true,
+    reactions: [...current, { emoji: cleanEmoji, by, at: nowIso }]
+  };
+}
+
+export function normalizeReplyPreview(input) {
+  if (!input || typeof input !== 'object') return null;
+  const id = typeof input.id === 'string' ? input.id.trim() : '';
+  if (!id) return null;
+  return {
+    id,
+    from: input.from === 'lyg' ? 'lyg' : 'beijing',
+    label: typeof input.label === 'string' && input.label.trim() ? input.label.trim().slice(0, 20) : '悄悄话',
+    note: typeof input.note === 'string' ? input.note.replace(/\r\n?/g, ' ').trim().slice(0, 60) : ''
+  };
+}
+
+export function normalizeCustomPresets(list, fallback = DEFAULT_CUSTOM_PRESETS) {
+  if (!Array.isArray(list)) return fallback.map((p) => ({ ...p }));
+  const out = [];
+  const usedIds = new Set();
+  for (let i = 0; i < list.length && out.length < MAX_CUSTOM_PRESETS; i++) {
+    const item = list[i];
+    if (!item || typeof item !== 'object') continue;
+    const label = String(item.label || '').trim().slice(0, 12);
+    if (!label) continue;
+    const icon = String(item.icon || '✨').trim().slice(0, 8) || '✨';
+    const defaultNote = String(item.defaultNote || label).trim().slice(0, 100) || label;
+    const urgency = normalizeUrgency(item.urgency);
+    const rawSound = String(item.sound || '').trim();
+    const sound = VALID_SOUNDS.has(rawSound)
+      ? rawSound
+      : urgency === 'quiet'
+        ? 'silence'
+        : urgency === 'urgent'
+          ? 'alarm'
+          : 'bell';
+    let id = String(item.id || `preset_${i + 1}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24);
+    if (!id || usedIds.has(id)) id = `preset_${i + 1}`;
+    usedIds.add(id);
+    out.push({ id, icon, label, defaultNote, urgency, sound });
+  }
+  return out.length ? out : fallback.map((p) => ({ ...p }));
+}
+
+export function computeSchedulePresetTime(presetKey, now = new Date()) {
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const baseMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const BJ_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+  if (presetKey === '30m') {
+    return new Date(baseMs + 30 * 60 * 1000).toISOString();
+  }
+  if (presetKey === '1h') {
+    return new Date(baseMs + 60 * 60 * 1000).toISOString();
+  }
+
+  const bjNow = new Date(baseMs + BJ_OFFSET_MS);
+  const y = bjNow.getUTCFullYear();
+  const m = bjNow.getUTCMonth();
+  const d = bjNow.getUTCDate();
+
+  if (presetKey === 'tonight23') {
+    let targetUtcMs = Date.UTC(y, m, d, 23, 0, 0) - BJ_OFFSET_MS;
+    if (targetUtcMs <= baseMs + 60_000) {
+      targetUtcMs += 24 * 60 * 60 * 1000;
+    }
+    return new Date(targetUtcMs).toISOString();
+  }
+
+  if (presetKey === 'tomorrow08') {
+    let targetUtcMs = Date.UTC(y, m, d, 8, 0, 0) - BJ_OFFSET_MS;
+    if (targetUtcMs <= baseMs + 60_000) {
+      targetUtcMs += 24 * 60 * 60 * 1000;
+    }
+    return new Date(targetUtcMs).toISOString();
+  }
+
+  return new Date(baseMs + 30 * 60 * 1000).toISOString();
+}
+
+export function validateDeliverAt(isoStr, now = new Date()) {
+  const ms = Date.parse(String(isoStr || '').trim());
+  if (Number.isNaN(ms)) {
+    return { ok: false, error: '请选择有效的定时投递时间' };
+  }
+  const nowMs = now instanceof Date ? now.getTime() : Date.now();
+  if (ms < nowMs + 60_000) {
+    return { ok: false, error: '定时投递时间至少需要在 1 分钟以后哦~' };
+  }
+  const maxMs = nowMs + MAX_SCHEDULED_DAYS * 24 * 60 * 60 * 1000;
+  if (ms > maxMs) {
+    return { ok: false, error: `定时小纸条最长支持提前 ${MAX_SCHEDULED_DAYS} 天（更远的请用火漆时光胶囊）` };
+  }
+  return { ok: true, iso: new Date(ms).toISOString() };
 }

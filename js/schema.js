@@ -7,6 +7,9 @@ import {
 import {
   normalizeSignalNote,
   normalizeUrgency,
+  normalizeReactions,
+  normalizeReplyPreview,
+  normalizeCustomPresets,
   SIGNAL_NOTE_MAX_LENGTH
 } from './utils/stage5-signal-logic.js';
 
@@ -240,7 +243,33 @@ function normalizeSignal(item, idx) {
     urgency: normalizeUrgency(src.urgency),
     imagePath: typeof src.imagePath === 'string' ? src.imagePath.trim() : '',
     imageUrl: typeof src.imageUrl === 'string' ? src.imageUrl.trim() : '',
-    isSpoiler: Boolean(src.isSpoiler)
+    isSpoiler: Boolean(src.isSpoiler),
+    replyToId: typeof src.replyToId === 'string' && src.replyToId.trim() ? src.replyToId.trim() : null,
+    replyPreview: normalizeReplyPreview(src.replyPreview),
+    reactions: normalizeReactions(src.reactions),
+    readAt: typeof src.readAt === 'string' && src.readAt.trim() ? src.readAt.trim() : null
+  };
+}
+
+function normalizeScheduledSignal(item, idx) {
+  const src = isPlainObject(item) ? item : {};
+  return {
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : `sch_${idx + 1}`,
+    from: src.from === 'lyg' ? 'lyg' : 'beijing',
+    presetId: typeof src.presetId === 'string' && src.presetId.trim() ? src.presetId.trim() : 'custom',
+    icon: typeof src.icon === 'string' && src.icon.trim() ? src.icon.trim() : '⏰',
+    label: typeof src.label === 'string' && src.label.trim() ? src.label.trim() : '定时纸条',
+    note: typeof src.note === 'string' ? normalizeSignalNote(src.note, SIGNAL_NOTE_MAX_LENGTH) : '',
+    urgency: normalizeUrgency(src.urgency),
+    imagePath: typeof src.imagePath === 'string' ? src.imagePath.trim() : '',
+    imageUrl: typeof src.imageUrl === 'string' ? src.imageUrl.trim() : '',
+    isSpoiler: Boolean(src.isSpoiler),
+    deliverAt: typeof src.deliverAt === 'string' && src.deliverAt.trim() ? src.deliverAt.trim() : '',
+    status: src.status === 'sent' || src.status === 'cancelled' ? src.status : 'pending',
+    createdAt:
+      typeof src.createdAt === 'string' && src.createdAt.trim()
+        ? src.createdAt.trim()
+        : new Date().toISOString()
   };
 }
 
@@ -387,6 +416,12 @@ export function normalizeState(input) {
       ? input.signals.map(normalizeSignal)
       : defaults.signals,
     signalStats: normalizeSignalStats(input.signalStats),
+    customPresets: Array.isArray(input.customPresets) && input.customPresets.length
+      ? normalizeCustomPresets(input.customPresets)
+      : null,
+    scheduledSignals: Array.isArray(input.scheduledSignals)
+      ? input.scheduledSignals.map(normalizeScheduledSignal).filter((s) => Boolean(s.deliverAt))
+      : [],
     capsules: Array.isArray(input.capsules)
       ? input.capsules.map(normalizeCapsule)
       : defaults.capsules,
