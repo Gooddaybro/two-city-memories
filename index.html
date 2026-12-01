@@ -208,10 +208,19 @@
           </div>
         </div>
 
-        <!-- Free-text Message Bar with Dedicated Send Button -->
-        <form id="signalComposeForm" class="flex items-center gap-2">
-          <input type="text" id="signalNoteInput" maxlength="60" placeholder="认领小狗/小猪后，直接输入想对 TA 说的话..." class="app-input flex-grow rounded-xl px-3.5 py-2 text-xs sm:text-sm min-w-0">
-          <button id="sendCustomSignalBtn" type="submit" class="touch-target px-4 py-2 rounded-xl bg-[var(--accent-gold)] text-black font-mono text-xs font-bold hover:opacity-90 active:scale-95 transition shrink-0">
+        <!-- Free-text Message Bar with Dedicated Send Button (Multiline up to 300 chars) -->
+        <form id="signalComposeForm" class="flex items-end gap-2">
+          <div class="relative flex-grow min-w-0">
+            <textarea
+              id="signalNoteInput"
+              rows="1"
+              maxlength="300"
+              placeholder="认领小狗/小猪后，直接输入想对 TA 说的话..."
+              class="app-input signal-note-textarea w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm min-w-0 resize-none leading-relaxed"
+            ></textarea>
+            <span id="signalCharCount" class="hidden absolute right-2.5 bottom-1.5 text-[10px] font-mono text-[var(--text-muted)] pointer-events-none">0/300</span>
+          </div>
+          <button id="sendCustomSignalBtn" type="submit" class="touch-target px-4 py-2.5 rounded-xl bg-[var(--accent-gold)] text-black font-mono text-xs font-bold hover:opacity-90 active:scale-95 transition shrink-0">
             发送 ✈
           </button>
         </form>
@@ -224,15 +233,44 @@
         <!-- Animated Cross-City Pulse Stage -->
         <div id="signalPulseStage"></div>
 
-        <!-- Compact Heartbeat Wall (Latest 3 by default, expandable) -->
+        <!-- Compact Heartbeat Wall (Latest 5 by default, expandable to unlimited history + search) -->
         <div class="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
-          <div class="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
-            <span>双城心跳墙 · 最新互动</span>
+          <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+            <span id="signalWallTitle">双城心跳墙 · 最新互动</span>
             <button id="toggleSignalWallBtn" type="button" class="hidden text-[var(--accent-gold)] hover:underline transition">
               展开全部 ▾
             </button>
           </div>
+
+          <!-- Expanded Filter & Search Toolbar -->
+          <div id="signalFilterBar" class="hidden flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex items-center gap-1.5 text-[10px] font-mono" id="signalPartnerFilters">
+              <button type="button" data-signal-from="all" class="signal-filter-chip active">全部</button>
+              <button type="button" data-signal-from="beijing" class="signal-filter-chip">🐶 小狗</button>
+              <button type="button" data-signal-from="lyg" class="signal-filter-chip">🐷 小猪</button>
+            </div>
+            <div class="relative flex-1 min-w-[140px] max-w-[240px]">
+              <input
+                type="search"
+                id="signalSearchInput"
+                maxlength="30"
+                placeholder="🔍 搜回忆关键词..."
+                class="app-input w-full rounded-full px-3 py-1 pr-7 text-[11px] font-sans"
+              >
+              <button
+                type="button"
+                id="clearSignalSearchBtn"
+                aria-label="清空搜索"
+                class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1"
+              >✕</button>
+            </div>
+          </div>
+
           <div id="signalWallList" class="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+            <!-- Populated by signals.js -->
+          </div>
+
+          <div id="signalPaginationBar" class="hidden pt-1 text-center">
             <!-- Populated by signals.js -->
           </div>
         </div>

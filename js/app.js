@@ -155,10 +155,18 @@ function bootstrap() {
     assistant.closeDrawer();
   });
 
-  // Auto-sync from Supabase cloud on load, on tab return, and silently every 45s while visible
+  // Auto-sync from Supabase cloud on load, on tab return, and adaptively while visible
   if (cloud.isCloudConfigured()) {
     cloud.startAutoSync(45_000);
   }
+
+  // Deep-link handling (e.g. Bark notification tapping #signal?sid=...)
+  if (window.location.hash) {
+    signals.handleDeepLink(window.location.hash);
+  }
+  window.addEventListener('hashchange', () => {
+    signals.handleDeepLink(window.location.hash);
+  });
 
   registerServiceWorker();
 }
