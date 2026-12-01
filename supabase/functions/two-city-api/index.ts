@@ -7,16 +7,22 @@ import {
   type SignalUrgency
 } from './bark.ts';
 import {
+  MAX_PENDING_SCHEDULED,
   SIGNAL_NOTE_MAX_LEN,
   SIGNAL_PAGE_DEFAULT_LIMIT,
+  SIGNAL_REACTION_EMOJIS,
   SIGNAL_URGENT_COOLDOWN_MS,
   buildSignalsCountPath,
   buildSignalsQueryPath,
   clampSignalsLimit,
   isMissingColumnError,
+  isMissingRelationError,
+  mapScheduledSignalRow,
   mapSignalRow,
   normalizeUrgencyValue,
-  parseContentRangeTotal
+  parseContentRangeTotal,
+  sanitizeCustomPresets,
+  toggleReactionRows
 } from './signals.ts';
 
 const ALLOWED_ORIGINS = new Set([
@@ -342,6 +348,118 @@ async function pushBarkToPartner(
   return pushBarkToTarget(target, title, body, { ...extras, sender });
 }
 
+async function flushDueScheduledSignals() {
+  const nowIso = new Date().toISOString();
+  let dueRows: Array<Record<string, unknown>> = [];
+  try {
+    const fetched = await dbFetch(
+      `scheduled_signals?status=eq.pending&deliver_at=lte.${encodeURIComponent(nowIso)}&order=deliver_at.asc&limit=20`
+    );
+    dueRows = Array.isArray(fetched) ? fetched : [];
+  } catch (err) {
+    if (isMissingRelationError(err)) {
+      return { ok: true, evaluated: 0, delivered: 0, skipped: 0, schemaMigrated: false, items: [] };
+    }
+    throw err;
+  }
+
+  let delivered = 0;
+  let skipped = 0;
+  const items: Array<Record<string, unknown>> = [];
+
+  for (const row of dueRows) {
+    const rawId = String(row.id || '').trim();
+    if (!rawId) continue;
+
+    // Atomically claim pending row so concurrent cron runs never double-deliver
+    const claimed = await dbFetch(
+      `scheduled_signals?id=eq.${encodeURIComponent(rawId)}&status=eq.pending`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ status: 'sent', sent_at: nowIso })
+      }
+    ).catch(() => []);
+    if (!Array.isArray(claimed) || !claimed.length) {
+      skipped += 1;
+      continue;
+    }
+
+    const fromPartner: 'beijing' | 'lyg' = row.from_partner === 'lyg' ? 'lyg' : 'beijing';
+    const sender = PARTNER_NAMES[fromPartner];
+    const urgency = normalizeUrgencyValue(row.urgency);
+    const isSpoiler = Boolean(row.is_spoiler);
+    const imagePath = String(row.image_path || '').trim();
+    const note = String(row.note || '').slice(0, SIGNAL_NOTE_MAX_LEN);
+
+    const randBytes = new Uint8Array(3);
+    crypto.getRandomValues(randBytes);
+    const randHex = Array.from(randBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const signalId = `sig_${Date.now()}_${randHex}`;
+
+    const baseRow = {
+      id: signalId,
+      from_partner: fromPartner,
+      preset_id: String(row.preset_id || 'custom'),
+      icon: String(row.icon || '⏰').slice(0, 8),
+      label: String(row.label || '定时纸条').slice(0, 20),
+      note,
+      hugged_back: false,
+      created_at: nowIso
+    };
+    const fullRow = {
+      ...baseRow,
+      urgency,
+      image_path: imagePath || null,
+      is_spoiler: isSpoiler
+    };
+
+    try {
+      await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(fullRow) });
+    } catch (err) {
+      if (isMissingColumnError(err)) {
+        await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(baseRow) });
+      } else {
+        throw err;
+      }
+    }
+
+    const barkImgUrl =
+      imagePath && !isSpoiler
+        ? (await batchSignPhotoUrls([imagePath], SIGNAL_IMAGE_BARK_TTL_SEC)).get(imagePath) || ''
+        : '';
+    const copySnippet = extractCopyableFromText(note, isSpoiler);
+    const pushRes = await pushBarkToPartner(
+      fromPartner,
+      `⏰ ${sender.emoji} ${sender.name}（${sender.nick}）的定时纸条送达啦`,
+      note || (imagePath ? '定时送来了一张随手拍，下拉查看图片 📷' : '点开双城纪念册看看 TA 提前写给你的话~'),
+      {
+        id: signalId,
+        subtitle: `${sender.city} · ⏰ 定时投递准时送达`,
+        urgency,
+        sound: urgency === 'quiet' ? 'silence' : 'bell',
+        group: '双城悄悄话',
+        urlPath: `#signal?sid=${encodeURIComponent(signalId)}`,
+        imageUrl: barkImgUrl || undefined,
+        isSpoiler,
+        copy: copySnippet || undefined
+      }
+    );
+
+    await dbFetch(`scheduled_signals?id=eq.${encodeURIComponent(rawId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ delivered_signal_id: signalId })
+    }).catch(() => null);
+
+    delivered += 1;
+    items.push({ scheduleId: rawId, signalId, from: fromPartner, push: pushRes });
+  }
+
+  return { ok: true, evaluated: dueRows.length, delivered, skipped, schemaMigrated: true, items };
+}
+
 function getBeijingTodayStr(now = new Date()): string {
   const bjMs = now.getTime() + 8 * 60 * 60 * 1000;
   return new Date(bjMs).toISOString().slice(0, 10);
@@ -647,6 +765,22 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // Deliver due scheduled signal notes (called by GitHub Actions 15-min Cron or Supabase pg_cron)
+    if (req.method === 'POST' && route === '/cron/scheduled-signals') {
+      if (!CRON_SECRET) {
+        return jsonResp({ error: '服务端尚未配置 CRON_SECRET 环境变量' }, 503, origin);
+      }
+      const headerSecret =
+        req.headers.get('X-Cron-Secret')?.trim() ||
+        (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      if (!headerSecret || !timingSafeEqualStr(headerSecret, CRON_SECRET)) {
+        return jsonResp({ error: 'Cron 密钥无效' }, 401, origin);
+      }
+
+      const result = await flushDueScheduledSignals();
+      return jsonResp(result, 200, origin);
+    }
+
     // All private read (/sync) and write endpoints require a valid HMAC identity token
     const auth = await verifyToken(req);
     if (!auth) {
@@ -666,7 +800,8 @@ Deno.serve(async (req: Request) => {
         capsuleRows,
         letterRows,
         settingsRows,
-        photoRows
+        photoRows,
+        scheduledRows
       ] = await Promise.all([
         dbFetch('couple_moods?select=*'),
         dbFetch('wishes_sync?select=*&order=pinned.desc,updated_at.asc'),
@@ -681,7 +816,10 @@ Deno.serve(async (req: Request) => {
         dbFetch('capsule_letters?select=*&order=created_at.desc&limit=30'),
         dbFetch('dual_letters?select=*'),
         dbFetch('couple_settings?id=eq.default&limit=1').catch(() => []),
-        dbFetch('couple_photos?select=*&order=created_at.desc&limit=60').catch(() => [])
+        dbFetch('couple_photos?select=*&order=created_at.desc&limit=60').catch(() => []),
+        dbFetch(
+          `scheduled_signals?from_partner=eq.${partner}&status=eq.pending&order=deliver_at.asc&limit=15`
+        ).catch(() => [])
       ]);
 
       const nowMs = Date.now();
@@ -749,6 +887,18 @@ Deno.serve(async (req: Request) => {
             note: String(cfg.next_meet_note || '')
           }
         : undefined;
+      const customPresetsRaw = Array.isArray(cfg?.custom_presets)
+        ? sanitizeCustomPresets(cfg.custom_presets)
+        : [];
+      const customPresets = customPresetsRaw.length ? customPresetsRaw : null;
+
+      const rawScheduled = Array.isArray(scheduledRows) ? scheduledRows : [];
+      const scheduledImgMap = await batchSignPhotoUrls(
+        rawScheduled.map((r: Record<string, unknown>) => String(r.image_path || '').trim()).filter(Boolean)
+      );
+      const scheduledSignals = rawScheduled.map((row: Record<string, unknown>) =>
+        mapScheduledSignalRow(row, scheduledImgMap)
+      );
 
       const rawPhotos = Array.isArray(photoRows) ? photoRows : [];
       const signedMap = await batchSignPhotoUrls(
@@ -786,6 +936,8 @@ Deno.serve(async (req: Request) => {
           wishes: wishRows || [],
           signals,
           signalStats,
+          customPresets,
+          scheduledSignals,
           capsules,
           letters,
           cloudPhotos
@@ -1113,6 +1265,7 @@ Deno.serve(async (req: Request) => {
       const urgency = normalizeUrgencyValue(payload?.urgency);
       const isSpoiler = Boolean(payload?.isSpoiler);
       const rawImagePath = String(payload?.imagePath || '').trim();
+      const rawReplyToId = String(payload?.replyToId || '').trim();
       if (rawImagePath && (rawImagePath.includes('..') || !rawImagePath.startsWith(`signals/${partner}/`))) {
         return jsonResp({ error: '无效的信号附图路径' }, 400, origin);
       }
@@ -1138,6 +1291,25 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      // Server-side verified reply preview (never exposes spoiler text)
+      let replyPreview: { id: string; from: 'beijing' | 'lyg'; label: string; note: string } | null = null;
+      if (rawReplyToId) {
+        const refRows = await dbFetchSignals((inc) =>
+          `love_signals?id=eq.${encodeURIComponent(rawReplyToId)}&select=id,from_partner,label,note${inc ? ',is_spoiler&deleted_at=is.null' : ''}&limit=1`
+        ).catch(() => []);
+        const ref = refRows?.[0];
+        if (ref?.id) {
+          replyPreview = {
+            id: String(ref.id),
+            from: ref.from_partner === 'lyg' ? 'lyg' : 'beijing',
+            label: String(ref.label || '悄悄话').slice(0, 20),
+            note: ref.is_spoiler
+              ? '🔒 隐私盲盒纸条'
+              : String(ref.note || '').replace(/\r\n?/g, ' ').trim().slice(0, 60)
+          };
+        }
+      }
+
       const isCustom = String(presetId || '') === 'custom';
       const normalizedNote = String(note || '')
         .replace(/\r\n?/g, '\n')
@@ -1154,11 +1326,16 @@ Deno.serve(async (req: Request) => {
         hugged_back: false,
         created_at: createdAt
       };
-      const fullRow = {
+      const m52Row = {
         ...baseRow,
         urgency,
         image_path: rawImagePath || null,
         is_spoiler: isSpoiler
+      };
+      const fullRow = {
+        ...m52Row,
+        reply_to_id: replyPreview ? replyPreview.id : null,
+        reply_preview: replyPreview
       };
 
       let schemaMigrated = true;
@@ -1167,7 +1344,15 @@ Deno.serve(async (req: Request) => {
       } catch (err) {
         if (isMissingColumnError(err)) {
           schemaMigrated = false;
-          await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(baseRow) });
+          try {
+            await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(m52Row) });
+          } catch (err2) {
+            if (isMissingColumnError(err2)) {
+              await dbFetch('love_signals', { method: 'POST', body: JSON.stringify(baseRow) });
+            } else {
+              throw err2;
+            }
+          }
         } else {
           throw err;
         }
@@ -1183,16 +1368,21 @@ Deno.serve(async (req: Request) => {
       ]);
 
       const moodRow = moodRows?.[0];
-      const subtitle = moodRow?.label
-        ? `${sender.city} · ${moodRow.icon || '✨'} ${moodRow.label}`
-        : `来自${sender.city}的双城电波`;
+      const replySnippet = replyPreview ? (replyPreview.note || replyPreview.label).slice(0, 24) : '';
+      const subtitle = replyPreview
+        ? `回复：${replySnippet}`
+        : moodRow?.label
+          ? `${sender.city} · ${moodRow.icon || '✨'} ${moodRow.label}`
+          : `来自${sender.city}的双城电波`;
       const clientImageUrl = rawImagePath ? clientImgMap.get(rawImagePath) || '' : '';
       const barkImageUrl = rawImagePath && !isSpoiler ? barkImgMap.get(rawImagePath) || '' : '';
 
       const urgencyPrefix = urgency === 'urgent' ? '🚨 ' : urgency === 'quiet' ? '🌙 ' : '';
-      const pushTitle = isCustom
-        ? `${urgencyPrefix}${sender.emoji} ${sender.name}（${sender.nick}）发来一条消息`
-        : `${urgencyPrefix}${baseRow.icon} ${sender.name}（${sender.nick}）发来「${baseRow.label}」`;
+      const pushTitle = replyPreview
+        ? `${urgencyPrefix}${sender.emoji} ${sender.name}（${sender.nick}）回复了你`
+        : isCustom
+          ? `${urgencyPrefix}${sender.emoji} ${sender.name}（${sender.nick}）发来一条消息`
+          : `${urgencyPrefix}${baseRow.icon} ${sender.name}（${sender.nick}）发来「${baseRow.label}」`;
       const copySnippet = extractCopyableFromText(baseRow.note, isSpoiler);
 
       const push = await pushBarkToPartner(
@@ -1222,6 +1412,258 @@ Deno.serve(async (req: Request) => {
         200,
         origin
       );
+    }
+
+    if (req.method === 'POST' && route === '/signals/react') {
+      const { id, emoji } = await req.json();
+      const rawId = String(id || '').trim();
+      const cleanEmoji = String(emoji || '').trim();
+      if (!rawId || !(SIGNAL_REACTION_EMOJIS as readonly string[]).includes(cleanEmoji)) {
+        return jsonResp({ error: '无效的消息或表情回应' }, 400, origin);
+      }
+      const targetId = encodeURIComponent(rawId);
+
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = await dbFetch(
+          `love_signals?id=eq.${targetId}&select=id,from_partner,note,is_spoiler,hugged_back,reactions&limit=1`
+        );
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          return jsonResp(
+            { error: '数据库尚未执行 M5.3 增量 SQL（缺少 reactions 列），执行后即可使用多表情回应' },
+            503,
+            origin
+          );
+        }
+        throw err;
+      }
+
+      const row = rows?.[0];
+      if (!row) {
+        return jsonResp({ error: '未找到对应的悄悄话' }, 404, origin);
+      }
+
+      const toggled = toggleReactionRows(row.reactions, cleanEmoji, partner);
+      const hasPartnerHug = toggled.reactions.some(
+        (r) => r.emoji === '🫂' && r.by !== row.from_partner
+      );
+      const nextHuggedBack = Boolean(row.hugged_back) || hasPartnerHug;
+
+      await dbFetch(`love_signals?id=eq.${targetId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          reactions: toggled.reactions,
+          hugged_back: nextHuggedBack
+        })
+      });
+
+      if (toggled.added && row.from_partner !== partner) {
+        const preview = row.is_spoiler
+          ? '你的神秘刮刮纸条'
+          : `「${String(row.note || '双城悄悄话').replace(/\r\n?/g, ' ').slice(0, 28)}」`;
+        await pushBarkToPartner(
+          partner,
+          `${cleanEmoji} ${sender.name}（${sender.nick}）贴了一个 ${cleanEmoji}`,
+          `回应了${preview}`,
+          {
+            urgency: cleanEmoji === '🫂' ? 'normal' : 'quiet',
+            sound: cleanEmoji === '🫂' ? 'glass' : 'silence',
+            group: '双城悄悄话',
+            subtitle: `${sender.city} · 轻量表情回应`,
+            urlPath: `#signal?sid=${encodeURIComponent(String(row.id))}`
+          }
+        );
+      }
+
+      return jsonResp(
+        {
+          ok: true,
+          id: String(row.id),
+          added: toggled.added,
+          reactions: toggled.reactions,
+          huggedBack: nextHuggedBack
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/signals/read') {
+      const body = await req.json().catch(() => ({}));
+      const otherPartner: 'beijing' | 'lyg' = partner === 'beijing' ? 'lyg' : 'beijing';
+      const nowIso = new Date().toISOString();
+      const upToRaw = String(body?.upTo || '').trim();
+      const upToClause =
+        upToRaw && !Number.isNaN(Date.parse(upToRaw))
+          ? `&created_at=lte.${encodeURIComponent(new Date(upToRaw).toISOString())}`
+          : '';
+      try {
+        const updatedRows = await dbFetch(
+          `love_signals?from_partner=eq.${otherPartner}&read_at=is.null&deleted_at=is.null${upToClause}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ read_at: nowIso })
+          }
+        );
+        return jsonResp(
+          {
+            ok: true,
+            readAt: nowIso,
+            updated: Array.isArray(updatedRows) ? updatedRows.length : 0,
+            schemaMigrated: true
+          },
+          200,
+          origin
+        );
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          return jsonResp({ ok: true, readAt: nowIso, updated: 0, schemaMigrated: false }, 200, origin);
+        }
+        throw err;
+      }
+    }
+
+    if (req.method === 'POST' && route === '/settings/signal-presets') {
+      const body = await req.json().catch(() => ({}));
+      const cleaned = sanitizeCustomPresets(body?.presets);
+      if (!cleaned.length) {
+        return jsonResp({ error: '至少需要保留 1 个快捷暗号哦~' }, 400, origin);
+      }
+      try {
+        await dbFetch('couple_settings?on_conflict=id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify({
+            id: 'default',
+            custom_presets: cleaned,
+            updated_by: partner,
+            updated_at: new Date().toISOString()
+          })
+        });
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          return jsonResp(
+            { error: '数据库尚未执行 M5.3 增量 SQL（couple_settings 缺少 custom_presets 列），执行后即可云端同步暗号' },
+            503,
+            origin
+          );
+        }
+        throw err;
+      }
+
+      await pushBarkToPartner(
+        partner,
+        `✨ ${sender.emoji} ${sender.name}更新了双城快捷暗号`,
+        `现在共有 ${cleaned.length} 个专属快捷暗号，打开纪念册试试看~`,
+        {
+          urgency: 'quiet',
+          sound: 'silence',
+          group: '双城动态',
+          urlPath: '#signal'
+        }
+      );
+
+      return jsonResp({ ok: true, customPresets: cleaned }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/signals/schedule') {
+      const payload = await req.json().catch(() => ({}));
+      const deliverMs = Date.parse(String(payload?.deliverAt || '').trim());
+      const nowMs = Date.now();
+      if (Number.isNaN(deliverMs) || deliverMs < nowMs + 60_000) {
+        return jsonResp({ error: '定时投递时间至少需要在 1 分钟以后哦~' }, 400, origin);
+      }
+      if (deliverMs > nowMs + 30 * 24 * 60 * 60 * 1000) {
+        return jsonResp({ error: '定时小纸条最长支持提前 30 天（更远的请用火漆时光胶囊）' }, 400, origin);
+      }
+
+      const rawImagePath = String(payload?.imagePath || '').trim();
+      if (rawImagePath && (rawImagePath.includes('..') || !rawImagePath.startsWith(`signals/${partner}/`))) {
+        return jsonResp({ error: '无效的信号附图路径' }, 400, origin);
+      }
+
+      const normalizedNote = String(payload?.note || '')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+        .slice(0, SIGNAL_NOTE_MAX_LEN);
+      if (!normalizedNote && !rawImagePath) {
+        return jsonResp({ error: '请先写下定时纸条内容或附一张图片~' }, 400, origin);
+      }
+
+      try {
+        const pendingRows = await dbFetch(
+          `scheduled_signals?from_partner=eq.${partner}&status=eq.pending&select=id`
+        );
+        if (Array.isArray(pendingRows) && pendingRows.length >= MAX_PENDING_SCHEDULED) {
+          return jsonResp({ error: `每人最多同时排队 ${MAX_PENDING_SCHEDULED} 条待投递定时纸条哦~` }, 400, origin);
+        }
+
+        const row = {
+          id: String(payload?.id || `sch_${Date.now()}`),
+          from_partner: partner,
+          preset_id: String(payload?.presetId || 'custom'),
+          icon: String(payload?.icon || '⏰').slice(0, 8),
+          label: String(payload?.label || '定时纸条').slice(0, 20),
+          note: normalizedNote,
+          urgency: normalizeUrgencyValue(payload?.urgency),
+          image_path: rawImagePath || null,
+          is_spoiler: Boolean(payload?.isSpoiler),
+          deliver_at: new Date(deliverMs).toISOString(),
+          status: 'pending',
+          created_at: new Date().toISOString()
+        };
+
+        await dbFetch('scheduled_signals', { method: 'POST', body: JSON.stringify(row) });
+        const imgMap = rawImagePath ? await batchSignPhotoUrls([rawImagePath]) : new Map<string, string>();
+        return jsonResp({ ok: true, scheduled: mapScheduledSignalRow(row, imgMap) }, 200, origin);
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp(
+            { error: '数据库尚未执行 M5.3 建表 SQL（缺少 scheduled_signals 表），执行后即可使用定时小纸条' },
+            503,
+            origin
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/signals/schedule/')) {
+      const rawId = decodeURIComponent(route.replace('/signals/schedule/', '')).trim();
+      if (!rawId) return jsonResp({ error: '缺少定时纸条 ID' }, 400, origin);
+      const targetId = encodeURIComponent(rawId);
+
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = await dbFetch(
+          `scheduled_signals?id=eq.${targetId}&select=id,from_partner,status,image_path&limit=1`
+        );
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未建立 scheduled_signals 表' }, 503, origin);
+        }
+        throw err;
+      }
+
+      const row = rows?.[0];
+      if (!row) return jsonResp({ error: '未找到该条定时纸条' }, 404, origin);
+      if (row.from_partner !== partner) return jsonResp({ error: '只能取消自己设定的定时纸条哦~' }, 403, origin);
+      if (row.status !== 'pending') return jsonResp({ error: '该条定时纸条已投递或已取消' }, 409, origin);
+
+      await dbFetch(`scheduled_signals?id=eq.${targetId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'cancelled' })
+      });
+      if (row.image_path) {
+        await storageFetch(`object/${PHOTO_BUCKET}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ prefixes: [String(row.image_path)] })
+        }).catch(() => null);
+      }
+
+      return jsonResp({ ok: true, id: String(row.id) }, 200, origin);
     }
 
     if (req.method === 'POST' && route === '/signals/recall') {
@@ -1283,10 +1725,26 @@ Deno.serve(async (req: Request) => {
       if (existing[0].from_partner === partner) {
         return jsonResp({ error: '不能回抱自己发出的消息哦~' }, 400, origin);
       }
-      await dbFetch(`love_signals?id=eq.${targetId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ hugged_back: true })
-      });
+      // Sync '🫂' reaction when M5.3 column exists; otherwise keep pure hugged_back patch
+      const withReactions = await dbFetch(`love_signals?id=eq.${targetId}&select=reactions&limit=1`).catch(() => null);
+      if (withReactions?.[0] && Array.isArray(withReactions[0].reactions)) {
+        const currentReactions = withReactions[0].reactions;
+        const alreadyHugged = currentReactions.some(
+          (r: Record<string, unknown>) => r?.emoji === '🫂' && r?.by === partner
+        );
+        const nextReactions = alreadyHugged
+          ? currentReactions
+          : [...currentReactions, { emoji: '🫂', by: partner, at: new Date().toISOString() }];
+        await dbFetch(`love_signals?id=eq.${targetId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ hugged_back: true, reactions: nextReactions })
+        });
+      } else {
+        await dbFetch(`love_signals?id=eq.${targetId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ hugged_back: true })
+        });
+      }
       await pushBarkToPartner(
         partner,
         `🫂 ${sender.name}（${sender.nick}）回抱了你！`,

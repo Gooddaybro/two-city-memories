@@ -38,7 +38,7 @@ create table if not exists public.capsule_letters (
   receipt jsonb
 );
 
--- 4. 双城信号心跳墙（戳一戳 + 一键回抱 + M5.2 打扰分级/附图/隐私盲盒/撤回）
+-- 4. 双城信号心跳墙（戳一戳 + 一键回抱 + M5.2 打扰分级/附图/隐私盲盒/撤回 + M5.3 引用回复/多表情/已读）
 create table if not exists public.love_signals (
   id text primary key,
   from_partner text not null check (from_partner in ('beijing', 'lyg')),
@@ -50,15 +50,23 @@ create table if not exists public.love_signals (
   urgency text not null default 'normal' check (urgency in ('quiet', 'normal', 'urgent')),
   image_path text,
   is_spoiler boolean not null default false,
+  reply_to_id text references public.love_signals(id) on delete set null,
+  reply_preview jsonb,
+  reactions jsonb not null default '[]'::jsonb,
+  read_at timestamptz,
   deleted_at timestamptz,
   created_at timestamptz not null default now()
 );
 
--- M5.2 存量表增量升级（可重复安全执行）
+-- M5.2 & M5.3 存量表增量升级（可重复安全执行）
 alter table public.love_signals
   add column if not exists urgency text not null default 'normal' check (urgency in ('quiet', 'normal', 'urgent')),
   add column if not exists image_path text,
   add column if not exists is_spoiler boolean not null default false,
+  add column if not exists reply_to_id text references public.love_signals(id) on delete set null,
+  add column if not exists reply_preview jsonb,
+  add column if not exists reactions jsonb not null default '[]'::jsonb,
+  add column if not exists read_at timestamptz,
   add column if not exists deleted_at timestamptz;
 
 create index if not exists idx_love_signals_created_at
@@ -76,7 +84,7 @@ create table if not exists public.dual_letters (
   receipt jsonb
 );
 
--- 6. 双城共享配置（下一次见面日 + 双方生日，供双端同步与每日定时提醒使用）
+-- 6. 双城共享配置（下一次见面日 + 双方生日 + M5.3 自定义快捷暗号）
 create table if not exists public.couple_settings (
   id text primary key default 'default',
   next_meet_date text not null default '2026-12-25',
@@ -84,9 +92,13 @@ create table if not exists public.couple_settings (
   next_meet_note text not null default '冬日约会计划中',
   beijing_birthday text not null default '07-31',
   lyg_birthday text not null default '04-09',
+  custom_presets jsonb,
   updated_by text,
   updated_at timestamptz not null default now()
 );
+
+alter table public.couple_settings
+  add column if not exists custom_presets jsonb;
 
 -- 7. 纪念日定时推送去重日志（防止同一天重复推送）
 create table if not exists public.reminder_logs (
@@ -172,3 +184,45 @@ create index if not exists idx_ai_chat_partner_time
 
 alter table public.ai_chat_messages enable row level security;
 grant all on table public.ai_chat_messages to service_role;
+
+-- =====================================================================
+-- 10. M5.3 轻量定时小纸条表（发件人未到期前私有可见，到点原子投递入 love_signals + Bark）
+-- =====================================================================
+create table if not exists public.scheduled_signals (
+  id text primary key,
+  from_partner text not null check (from_partner in ('beijing', 'lyg')),
+  preset_id text not null default 'custom',
+  icon text not null default '⏰',
+  label text not null default '定时纸条',
+  note text not null default '',
+  urgency text not null default 'normal' check (urgency in ('quiet', 'normal', 'urgent')),
+  image_path text,
+  is_spoiler boolean not null default false,
+  deliver_at timestamptz not null,
+  status text not null default 'pending' check (status in ('pending', 'sent', 'cancelled')),
+  delivered_signal_id text,
+  created_at timestamptz not null default now(),
+  sent_at timestamptz
+);
+
+create index if not exists idx_scheduled_signals_due
+  on public.scheduled_signals (deliver_at asc)
+  where status = 'pending';
+
+create index if not exists idx_scheduled_signals_partner
+  on public.scheduled_signals (from_partner, deliver_at asc)
+  where status = 'pending';
+
+alter table public.scheduled_signals enable row level security;
+grant all on table public.scheduled_signals to service_role;
+
+-- 可选（如需 5 分钟级更精准投递，可在 Supabase 启用 pg_cron + pg_net 后执行）：
+-- select cron.schedule(
+--   'two-city-scheduled-signals',
+--   '*/5 * * * *',
+--   $$ select net.http_post(
+--        url := 'https://<YOUR_PROJECT_REF>.supabase.co/functions/v1/two-city-api/cron/scheduled-signals',
+--        headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Secret', '<YOUR_CRON_SECRET>'),
+--        body := '{}'::jsonb
+--      ); $$
+-- );

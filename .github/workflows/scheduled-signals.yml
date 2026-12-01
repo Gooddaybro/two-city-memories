@@ -1,0 +1,42 @@
+name: Deliver Scheduled Two-City Signal Notes
+
+on:
+  schedule:
+    # 每 15 分钟自动巡检一次到期的定时小纸条并触发 Bark 推送
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled-signals-delivery
+  cancel-in-progress: false
+
+jobs:
+  deliver-due-signals:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Supabase two-city-api /cron/scheduled-signals
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::缺少 CRON_SECRET：请在 GitHub Secrets 和 Supabase Secrets 中配置相同的 CRON_SECRET"
+            exit 1
+          fi
+
+          REF="${SUPABASE_PROJECT_REF:-uumegiamqvikmvbmmujd}"
+          URL="https://${REF}.supabase.co/functions/v1/two-city-api/cron/scheduled-signals"
+
+          echo "Calling $URL"
+          RESP=$(curl -sS -w "\n%{http_code}" -X POST "$URL" \
+            -H "Content-Type: application/json" \
+            -H "X-Cron-Secret: ${CRON_SECRET}" \
+            -d '{}')
+
+          HTTP_CODE=$(echo "$RESP" | tail -n1)
+          BODY=$(echo "$RESP" | sed '$d')
+          echo "HTTP $HTTP_CODE: $BODY"
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
