@@ -295,7 +295,7 @@ const AGENT_TOOLS = [
         properties: {
           icon: { type: 'string', description: 'Emoji 图标，默认 💬' },
           label: { type: 'string', description: '消息短标题，如 悄悄话 / 晚安电波，不超过 20 字' },
-          note: { type: 'string', description: '给另一半的话，不超过 80 字' }
+          note: { type: 'string', description: '给另一半的话，不超过 300 字' }
         },
         required: ['note']
       }
@@ -459,7 +459,7 @@ function buildActionCardFromTool(name: string, args: Record<string, unknown>) {
         presetId: 'custom',
         icon: String(args.icon || '💬').trim().slice(0, 8) || '💬',
         label: String(args.label || '悄悄话').trim().slice(0, 20) || '悄悄话',
-        note: String(args.note || '').trim().slice(0, 80)
+        note: String(args.note || '').replace(/\r\n?/g, '\n').trim().slice(0, 300)
       }
     };
   }

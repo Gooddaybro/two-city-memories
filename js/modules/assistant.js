@@ -101,8 +101,8 @@ function renderActionCardHtml(msgId, rawCard, isStreamingMsg) {
           </div>
         </div>
         <div>
-          <label class="block text-[10px] font-mono text-[var(--text-muted)] mb-1">悄悄话正文（≤ 80 字）</label>
-          <textarea name="note" rows="2" maxlength="80" ${disabledAttr} class="app-input w-full rounded-xl px-2.5 py-1.5 text-xs resize-none">${escapeHtml(p.note)}</textarea>
+          <label class="block text-[10px] font-mono text-[var(--text-muted)] mb-1">悄悄话正文（≤ 300 字）</label>
+          <textarea name="note" rows="3" maxlength="300" ${disabledAttr} class="app-input w-full rounded-xl px-2.5 py-1.5 text-xs resize-none">${escapeHtml(p.note)}</textarea>
         </div>
       </div>
     `;
@@ -602,7 +602,13 @@ export function initAssistantModule(store, cloud, { requireIdentity } = {}) {
         const res = await cloud.pushSignal({ ...sigRow, sound: 'bell' });
         store.update((draft) => {
           draft.signals.unshift(sigRow);
-          draft.signals = draft.signals.slice(0, 30);
+          if (draft.signalStats) {
+            draft.signalStats = {
+              ...draft.signalStats,
+              total: Math.max(draft.signals.length, (Number(draft.signalStats.total) || 0) + 1),
+              weekly: (Number(draft.signalStats.weekly) || 0) + 1
+            };
+          }
         });
         const barkTip = res?.push?.sent ? '（已秒推到对方 iPhone）' : '';
         showToast(`悄悄话已飞向对方${barkTip} 💌`, 'success');

@@ -231,7 +231,7 @@ export function normalizeActionCard(raw = {}) {
       presetId: 'custom',
       icon: String(payloadRaw.icon || '💬').trim().slice(0, 8) || '💬',
       label: String(payloadRaw.label || '悄悄话').trim().slice(0, 20) || '悄悄话',
-      note: String(payloadRaw.note || '').trim().slice(0, 80)
+      note: String(payloadRaw.note || '').replace(/\r\n?/g, '\n').trim().slice(0, 300)
     };
   } else if (type === 'create_capsule') {
     const seal = VALID_SEAL_STYLES.has(payloadRaw.sealStyle) ? payloadRaw.sealStyle : '08·08';
@@ -287,7 +287,7 @@ export function validateEditableActionPayload(type, formValues = {}) {
   if (type === 'send_signal') {
     const icon = String(formValues.icon || '💬').trim().slice(0, 8) || '💬';
     const label = String(formValues.label || '悄悄话').trim().slice(0, 20) || '悄悄话';
-    const note = String(formValues.note || '').trim().slice(0, 80);
+    const note = String(formValues.note || '').replace(/\r\n?/g, '\n').trim().slice(0, 300);
     if (!note) return { ok: false, error: '请先写下想发给 TA 的悄悄话' };
     return {
       ok: true,

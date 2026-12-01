@@ -133,13 +133,22 @@ test('normalizeActionCard and validateEditableActionPayload cover all 4 editable
   assert.equal(moodValid.ok, true);
   assert.equal(moodValid.payload.label, '有点想你');
 
+  const longWhisper = '思'.repeat(210);
+  const signalCard = normalizeActionCard({
+    id: 'act_sig_long',
+    type: 'send_signal',
+    payload: { icon: '💌', label: '长悄悄话', note: longWhisper }
+  });
+  assert.equal(signalCard.payload.note.length, 210);
+
   const signalValid = validateEditableActionPayload('send_signal', {
     icon: '💌',
     label: '晚安悄悄话',
-    note: '今天辛苦啦，早点盖好被子'
+    note: longWhisper
   });
   assert.equal(signalValid.ok, true);
   assert.equal(signalValid.payload.presetId, 'custom');
+  assert.equal(signalValid.payload.note.length, 210);
 
   const capsuleValid = validateEditableActionPayload('create_capsule', {
     title: '圣诞夜拆开',

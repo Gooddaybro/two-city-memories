@@ -1,4 +1,4 @@
-const CACHE_NAME = 'two-city-memories-v4-album-agent-r1';
+const CACHE_NAME = 'two-city-memories-v5-m51-signals-r1';
 
 const CORE_ASSETS = [
   './',
@@ -23,6 +23,7 @@ const CORE_ASSETS = [
   './js/utils/stage2-logic.js',
   './js/utils/stage3-logic.js',
   './js/utils/stage4-agent-logic.js',
+  './js/utils/stage5-signal-logic.js',
   './js/utils/image-compressor.js',
   './js/modules/ui.js',
   './js/modules/counters.js',
