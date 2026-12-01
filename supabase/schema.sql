@@ -50,6 +50,9 @@ create table if not exists public.love_signals (
   created_at timestamptz not null default now()
 );
 
+create index if not exists idx_love_signals_created_at
+  on public.love_signals (created_at desc);
+
 -- 5. 双城长信同步（含贴纸盖章回执）
 create table if not exists public.dual_letters (
   author_id text primary key check (author_id in ('beijing', 'lyg')),

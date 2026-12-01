@@ -18,6 +18,19 @@ import {
   computeAdaptivePollInterval,
   trimSignalsForStorage
 } from '../js/utils/stage5-signal-logic.js';
+import {
+  SIGNAL_PAGE_DEFAULT_LIMIT,
+  SIGNAL_PAGE_MAX_LIMIT,
+  SIGNAL_NOTE_MAX_LEN,
+  parseContentRangeTotal,
+  sanitizePostgrestSearch,
+  buildSignalsQueryPath,
+  mapSignalRow
+} from '../supabase/functions/two-city-api/signals.ts';
+import {
+  buildBarkUrl,
+  truncateBarkBody
+} from '../supabase/functions/two-city-api/bark.ts';
 
 test('M5.1 constants define expected limits and polling intervals', () => {
   assert.equal(SIGNAL_NOTE_MAX_LENGTH, 300);
@@ -204,4 +217,71 @@ test('trimSignalsForStorage keeps only newest 60 records without mutating input'
   assert.equal(trimmed[0].id, 'sig_0');
   assert.equal(trimmed[59].id, 'sig_59');
   assert.equal(many.length, 85);
+});
+
+test('backend signals helpers parse Content-Range, sanitize search, build query paths, and map rows', () => {
+  assert.equal(SIGNAL_PAGE_DEFAULT_LIMIT, 30);
+  assert.equal(SIGNAL_PAGE_MAX_LIMIT, 50);
+  assert.equal(SIGNAL_NOTE_MAX_LEN, 300);
+
+  assert.equal(parseContentRangeTotal('0-0/142'), 142);
+  assert.equal(parseContentRangeTotal('*/0'), 0);
+  assert.equal(parseContentRangeTotal('0-29/120'), 120);
+  assert.equal(parseContentRangeTotal(null), null);
+  assert.equal(parseContentRangeTotal('invalid'), null);
+
+  assert.equal(sanitizePostgrestSearch('  想你,*()%\n  '), '想你');
+  assert.equal(sanitizePostgrestSearch('A'.repeat(40)).length, 30);
+
+  const pagedPath = buildSignalsQueryPath({
+    before: '2026-12-01T10:00:00.000Z',
+    limit: 30,
+    from: 'lyg',
+    q: '小狗'
+  });
+  assert.ok(pagedPath.includes('order=created_at.desc,id.desc'));
+  assert.ok(pagedPath.includes('limit=31'));
+  assert.ok(pagedPath.includes('created_at=lt.2026-12-01T10%3A00%3A00.000Z'));
+  assert.ok(pagedPath.includes('from_partner=eq.lyg'));
+  assert.ok(pagedPath.includes('or=(note.ilike.*'));
+
+  const sidPath = buildSignalsQueryPath({ sid: 'sig_999' });
+  assert.equal(sidPath, 'love_signals?select=*&id=eq.sig_999&limit=1');
+
+  const mapped = mapSignalRow({
+    id: 'sig_1',
+    from_partner: 'beijing',
+    preset_id: 'custom',
+    icon: '💬',
+    label: '悄悄话',
+    note: '很长的一段思念',
+    hugged_back: true,
+    created_at: '2026-12-01T12:00:00Z'
+  });
+  assert.deepEqual(mapped, {
+    id: 'sig_1',
+    from: 'beijing',
+    presetId: 'custom',
+    icon: '💬',
+    label: '悄悄话',
+    note: '很长的一段思念',
+    huggedBack: true,
+    createdAt: '2026-12-01T12:00:00Z'
+  });
+});
+
+test('backend bark helpers build deep links and safely truncate >240-char bodies', () => {
+  assert.equal(
+    buildBarkUrl('https://gooddaybro.github.io/two-city-memories', '#signal?sid=sig_42'),
+    'https://gooddaybro.github.io/two-city-memories/#signal?sid=sig_42'
+  );
+  assert.equal(
+    buildBarkUrl('https://gooddaybro.github.io/two-city-memories/', ''),
+    'https://gooddaybro.github.io/two-city-memories/'
+  );
+
+  const longBody = '思'.repeat(280);
+  const preview = truncateBarkBody(longBody);
+  assert.ok(preview.length <= 240);
+  assert.ok(preview.endsWith('…（点开看全文）'));
 });

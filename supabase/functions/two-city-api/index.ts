@@ -1,5 +1,15 @@
 // Supabase Edge Function: two-city-api
-// 统一网关：双人口令认领与防爆破、鉴权云端同步、心愿/心情/来信/心跳墙双向同步、时光胶囊服务端防偷看、双 iPhone Bark APNs 推送
+// 统一网关：双人口令认领与防爆破、鉴权云端同步、心愿/心情/来信/心跳墙双向同步、分页历史、时光胶囊服务端防偷看、双 iPhone Bark APNs 深链推送
+import { sendBarkPush } from './bark.ts';
+import {
+  SIGNAL_NOTE_MAX_LEN,
+  SIGNAL_PAGE_DEFAULT_LIMIT,
+  buildSignalsCountPath,
+  buildSignalsQueryPath,
+  clampSignalsLimit,
+  mapSignalRow,
+  parseContentRangeTotal
+} from './signals.ts';
 
 const ALLOWED_ORIGINS = new Set([
   'https://gooddaybro.github.io',
@@ -183,6 +193,17 @@ async function dbFetch(path: string, init: RequestInit = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+async function dbCount(path: string): Promise<number | null> {
+  const headers = new Headers({
+    apikey: SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
+    Prefer: 'count=exact'
+  });
+  const resp = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { method: 'HEAD', headers });
+  if (!resp.ok) return null;
+  return parseContentRangeTotal(resp.headers.get('content-range'));
+}
+
 async function storageFetch(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('apikey', SERVICE_ROLE_KEY);
@@ -234,42 +255,30 @@ async function pushBarkToTarget(
   target: 'beijing' | 'lyg',
   title: string,
   body: string,
-  sound = 'bell'
+  sound = 'bell',
+  urlPath = ''
 ) {
   const deviceKey = getBarkKeys()[target];
-  if (!deviceKey) return { sent: false, reason: 'missing_bark_key' };
-
-  const cleanUrl = SITE_URL.endsWith('/') ? SITE_URL : `${SITE_URL}/`;
-  try {
-    const resp = await fetch('https://api.day.app/push', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({
-        device_key: deviceKey,
-        title: title.slice(0, 64),
-        body: body.slice(0, 200),
-        group: '双城秘密基地',
-        sound,
-        icon: `${cleanUrl}assets/icons/icon-192.png`,
-        url: cleanUrl
-      })
-    });
-    const resJson = await resp.json().catch(() => ({}));
-    const ok = resp.ok && (resJson?.code === 200 || resJson?.code === undefined);
-    return { sent: ok, status: resp.status, reason: ok ? undefined : String(resJson?.message || 'bark_rejected') };
-  } catch {
-    return { sent: false, reason: 'network_error' };
-  }
+  return sendBarkPush({
+    deviceKey,
+    siteUrl: SITE_URL,
+    title,
+    body,
+    sound,
+    group: '双城秘密基地',
+    urlPath
+  });
 }
 
 async function pushBarkToPartner(
   sender: 'beijing' | 'lyg',
   title: string,
   body: string,
-  sound = 'bell'
+  sound = 'bell',
+  urlPath = ''
 ) {
   const target: 'beijing' | 'lyg' = sender === 'beijing' ? 'lyg' : 'beijing';
-  return pushBarkToTarget(target, title, body, sound);
+  return pushBarkToTarget(target, title, body, sound, urlPath);
 }
 
 function getBeijingTodayStr(now = new Date()): string {
@@ -547,7 +556,14 @@ Deno.serve(async (req: Request) => {
           continue;
         }
 
-        const pushRes = await pushBarkToTarget(task.target, task.title, task.body, task.sound);
+        const reminderUrlPath = task.type.startsWith('birthday_') ? '#about' : '#hero';
+        const pushRes = await pushBarkToTarget(
+          task.target,
+          task.title,
+          task.body,
+          task.sound,
+          reminderUrlPath
+        );
         if (pushRes.sent) {
           sent += 1;
           await dbFetch('reminder_logs?on_conflict=reminder_key', {
@@ -581,10 +597,23 @@ Deno.serve(async (req: Request) => {
     const sender = PARTNER_NAMES[partner];
 
     if (req.method === 'GET' && route === '/sync') {
-      const [moodRows, wishRows, signalRows, capsuleRows, letterRows, settingsRows, photoRows] = await Promise.all([
+      const weekCutoffIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const [
+        moodRows,
+        wishRows,
+        signalRows,
+        signalTotalCount,
+        signalWeeklyCount,
+        capsuleRows,
+        letterRows,
+        settingsRows,
+        photoRows
+      ] = await Promise.all([
         dbFetch('couple_moods?select=*'),
         dbFetch('wishes_sync?select=*&order=pinned.desc,updated_at.asc'),
-        dbFetch('love_signals?select=*&order=created_at.desc&limit=25'),
+        dbFetch(`love_signals?select=*&order=created_at.desc,id.desc&limit=${SIGNAL_PAGE_DEFAULT_LIMIT}`),
+        dbCount('love_signals?select=id').catch(() => null),
+        dbCount(`love_signals?select=id&created_at=gte.${encodeURIComponent(weekCutoffIso)}`).catch(() => null),
         dbFetch('capsule_letters?select=*&order=created_at.desc&limit=30'),
         dbFetch('dual_letters?select=*'),
         dbFetch('couple_settings?id=eq.default&limit=1').catch(() => []),
@@ -621,16 +650,18 @@ Deno.serve(async (req: Request) => {
         };
       });
 
-      const signals = (signalRows || []).map((row: Record<string, unknown>) => ({
-        id: row.id,
-        from: row.from_partner,
-        presetId: row.preset_id,
-        icon: row.icon,
-        label: row.label,
-        note: row.note,
-        huggedBack: Boolean(row.hugged_back),
-        createdAt: row.created_at
-      }));
+      const signals = (signalRows || []).map((row: Record<string, unknown>) => mapSignalRow(row));
+      const fallbackWeekly = signals.filter((s) => {
+        const ts = Date.parse(s.createdAt);
+        return !Number.isNaN(ts) && ts >= nowMs - 7 * 24 * 60 * 60 * 1000;
+      }).length;
+      const totalSignals = signalTotalCount !== null ? Math.max(signalTotalCount, signals.length) : signals.length;
+      const weeklySignals = signalWeeklyCount !== null ? signalWeeklyCount : fallbackWeekly;
+      const signalStats = {
+        total: totalSignals,
+        weekly: weeklySignals,
+        hasMore: totalSignals > signals.length
+      };
 
       const letters: Record<string, unknown> = {};
       for (const row of letterRows || []) {
@@ -685,9 +716,59 @@ Deno.serve(async (req: Request) => {
           moods,
           wishes: wishRows || [],
           signals,
+          signalStats,
           capsules,
           letters,
           cloudPhotos
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'GET' && route === '/signals') {
+      const sid = (url.searchParams.get('sid') || '').trim();
+      if (sid) {
+        const rows = await dbFetch(buildSignalsQueryPath({ sid }));
+        const signals = (rows || []).map((row: Record<string, unknown>) => mapSignalRow(row));
+        return jsonResp(
+          {
+            ok: true,
+            signals,
+            hasMore: false,
+            nextCursor: null
+          },
+          200,
+          origin
+        );
+      }
+
+      const before = (url.searchParams.get('before') || '').trim();
+      const limit = clampSignalsLimit(Number(url.searchParams.get('limit') || SIGNAL_PAGE_DEFAULT_LIMIT));
+      const fromParam = (url.searchParams.get('from') || '').trim();
+      const from = fromParam === 'beijing' || fromParam === 'lyg' ? fromParam : '';
+      const q = (url.searchParams.get('q') || '').trim();
+
+      const queryPath = buildSignalsQueryPath({ before, limit, from, q });
+      const needTotalMatched = !before && Boolean(from || q);
+      const [rows, totalMatched] = await Promise.all([
+        dbFetch(queryPath),
+        needTotalMatched ? dbCount(buildSignalsCountPath({ from, q })).catch(() => null) : Promise.resolve(null)
+      ]);
+
+      const rawList = Array.isArray(rows) ? rows : [];
+      const hasMore = rawList.length > limit;
+      const sliced = hasMore ? rawList.slice(0, limit) : rawList;
+      const signals = sliced.map((row: Record<string, unknown>) => mapSignalRow(row));
+      const nextCursor = hasMore && signals.length > 0 ? signals[signals.length - 1].createdAt : null;
+
+      return jsonResp(
+        {
+          ok: true,
+          signals,
+          hasMore,
+          nextCursor,
+          ...(totalMatched !== null ? { totalMatched } : {})
         },
         200,
         origin
@@ -775,7 +856,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `📸 ${sender.emoji} ${sender.name}上传了一张新合影`,
         `${cleanCity} · 《${cleanTitle}》${cleanCaption && cleanCaption !== cleanTitle ? ` · ${cleanCaption}` : ''}`,
-        'minuet'
+        'minuet',
+        '#gallery'
       );
 
       return jsonResp(
@@ -843,7 +925,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `🗓️ ${sender.emoji} ${sender.name}更新了下一次见面计划`,
         `${cleanDate} · 下一站「${cleanCity}」，期待重逢 🚄`,
-        'minuet'
+        'minuet',
+        '#hero'
       );
       return jsonResp({ ok: true, nextMeet: { date: cleanDate, city: cleanCity, note: cleanNote } }, 200, origin);
     }
@@ -865,7 +948,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `${sender.emoji} ${sender.name}更新了今日心情`,
         `${icon || '✨'} ${label}${note ? ` · ${note}` : ''}`,
-        'minuet'
+        'minuet',
+        '#about'
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -879,13 +963,17 @@ Deno.serve(async (req: Request) => {
 
       const { id, presetId, icon, label, note, sound } = await req.json();
       const isCustom = String(presetId || '') === 'custom';
+      const normalizedNote = String(note || '')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+        .slice(0, SIGNAL_NOTE_MAX_LEN);
       const row = {
         id: String(id || `sig_${Date.now()}`),
         from_partner: partner,
         preset_id: String(presetId || 'miss'),
         icon: String(icon || (isCustom ? '💬' : '🐾')).slice(0, 8),
         label: String(label || (isCustom ? '悄悄话' : '突然想你')).slice(0, 20),
-        note: String(note || '').slice(0, 80),
+        note: normalizedNote,
         hugged_back: false,
         created_at: new Date().toISOString()
       };
@@ -897,7 +985,8 @@ Deno.serve(async (req: Request) => {
         partner,
         pushTitle,
         row.note || '点开双城纪念册给 TA 回一个抱抱吧~',
-        String(sound || 'bell')
+        String(sound || 'bell'),
+        `#signal?sid=${encodeURIComponent(row.id)}`
       );
       return jsonResp({ ok: true, push }, 200, origin);
     }
@@ -920,7 +1009,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `🫂 ${sender.name}（${sender.nick}）回抱了你！`,
         '跨越 740 公里的双向奔赴已送达 💓',
-        'glass'
+        'glass',
+        `#signal?sid=${encodeURIComponent(String(existing[0].id))}`
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -947,7 +1037,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `⭐ ${sender.emoji} ${sender.name}许下了一个新心愿`,
         row.text,
-        'bell'
+        'bell',
+        '#checklist'
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -967,7 +1058,8 @@ Deno.serve(async (req: Request) => {
           partner,
           `✨ ${sender.emoji} ${sender.name}点亮了一个双城心愿！`,
           String(text || '快打开纪念册看看我们的新进度~'),
-          'glass'
+          'glass',
+          '#checklist'
         );
       }
       return jsonResp({ ok: true }, 200, origin);
@@ -998,7 +1090,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `💌 ${sender.emoji} ${sender.name}寄来一封火漆时光胶囊`,
         `《${row.title}》 · 暗号：${row.teaser_hint || '到期揭晓'}`,
-        'minuet'
+        'minuet',
+        '#letters'
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -1042,7 +1135,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `${receipt.icon} ${sender.name}给你的胶囊盖了「${receipt.label}」`,
         receipt.note || `已拆阅《${title || '时光胶囊'}》`,
-        'glass'
+        'glass',
+        '#letters'
       );
       return jsonResp({ ok: true }, 200, origin);
     }
@@ -1064,7 +1158,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `✍️ ${sender.emoji} ${sender.name}更新了双城来信`,
         '快打开纪念册读一读最新回信吧~',
-        'minuet'
+        'minuet',
+        '#letters'
       );
       return jsonResp({ ok: true, author: authorId }, 200, origin);
     }
@@ -1087,7 +1182,8 @@ Deno.serve(async (req: Request) => {
         partner,
         `${receipt.icon} ${sender.name}给你的长信盖了「${receipt.label}」`,
         receipt.note || '信件已被温柔珍藏 💌',
-        'glass'
+        'glass',
+        '#letters'
       );
       return jsonResp({ ok: true }, 200, origin);
     }
