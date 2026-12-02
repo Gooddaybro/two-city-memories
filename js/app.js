@@ -20,6 +20,7 @@ import { initSignalsModule } from './modules/signals.js';
 import { initDoodleModule } from './modules/doodle.js';
 import { initSignalPresetsModal } from './modules/signal-presets-modal.js';
 import { initShortcutModal } from './modules/shortcut-modal.js';
+import { initDailyPlayModule } from './modules/daily-play.js';
 import { initCapsulesModule } from './modules/capsules.js';
 import { initAssistantModule } from './modules/assistant.js';
 import { initScrollReveal } from './modules/effects.js';
@@ -90,10 +91,14 @@ function bootstrap() {
   const openClaim = () => signals.openClaimModal(null);
   const couple = initCoupleModule(store, {
     cloud,
+    requireIdentity: signals.requireIdentity,
     onOpenMoodModal: () => signals.openMoodModal(),
     onOpenClaimModal: openClaim
   });
-  const tickets = initTicketsModule(store);
+  const tickets = initTicketsModule(store, {
+    cloud,
+    requireIdentity: signals.requireIdentity
+  });
   gallery = initGalleryModule(store, cloud, {
     requireIdentity: signals.requireIdentity,
     onOpenClaimModal: openClaim
@@ -104,6 +109,11 @@ function bootstrap() {
     onOpenPhoto: (photo) => gallery.openLightbox(photo)
   });
   const wishlist = initWishlistModule(store, cloud, {
+    requireIdentity: signals.requireIdentity,
+    onOpenClaimModal: openClaim,
+    onOpenPhoto: (photo) => gallery.openLightbox(photo, [photo])
+  });
+  const dailyPlay = initDailyPlayModule(store, cloud, {
     requireIdentity: signals.requireIdentity,
     onOpenClaimModal: openClaim
   });
@@ -131,6 +141,7 @@ function bootstrap() {
       couple.render();
       signals.render();
       wishlist.render();
+      dailyPlay.render();
       letters.render();
       capsules.render();
       gallery.render();
@@ -152,6 +163,7 @@ function bootstrap() {
     tickets.render();
     gallery.render();
     wishlist.render();
+    dailyPlay.render();
     letters.render();
     capsules.render();
   });
@@ -164,6 +176,7 @@ function bootstrap() {
     doodle.close();
     presetsModal?.close();
     shortcutModal?.close();
+    wishlist.closeModals?.();
     capsules.closeModals();
     tickets.closeModal();
     gallery.closeLightbox();

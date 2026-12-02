@@ -1,4 +1,4 @@
-const CACHE_NAME = 'two-city-memories-v5-m54-shortcuts-r1';
+const CACHE_NAME = 'two-city-memories-v5-m55-complete-r1';
 
 const CORE_ASSETS = [
   './',
@@ -26,6 +26,7 @@ const CORE_ASSETS = [
   './js/utils/stage3-logic.js',
   './js/utils/stage4-agent-logic.js',
   './js/utils/stage5-signal-logic.js',
+  './js/utils/stage5-m55-logic.js',
   './js/utils/image-compressor.js',
   './js/modules/ui.js',
   './js/modules/counters.js',
@@ -36,6 +37,7 @@ const CORE_ASSETS = [
   './js/modules/doodle.js',
   './js/modules/signal-presets-modal.js',
   './js/modules/shortcut-modal.js',
+  './js/modules/daily-play.js',
   './js/modules/capsules.js',
   './js/modules/assistant.js',
   './js/modules/tickets.js',
