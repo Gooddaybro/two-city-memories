@@ -21,6 +21,19 @@ export function initScrollReveal() {
   );
 
   targets.forEach((el) => observer.observe(el));
+
+  const revealHashTarget = () => {
+    const hashId = String(window.location.hash || '').split('?')[0].replace(/^#/, '');
+    if (!hashId) return;
+    const target = document.getElementById(hashId);
+    const section = target?.closest?.('.reveal-section') || (target?.classList?.contains('reveal-section') ? target : null);
+    if (section) {
+      section.classList.add('is-visible');
+      observer.unobserve(section);
+    }
+  };
+  revealHashTarget();
+  window.addEventListener('hashchange', revealHashTarget);
 }
 
 export function triggerWishConfetti(anchorEl) {
