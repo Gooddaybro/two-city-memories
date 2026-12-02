@@ -10,7 +10,7 @@ create table if not exists public.couple_moods (
   updated_at timestamptz not null default now()
 );
 
--- 2. 双向同步研途心愿清单
+-- 2. 双向同步研途心愿清单（含 M5.5 带图打卡与完成感想）
 create table if not exists public.wishes_sync (
   id text primary key,
   text text not null,
@@ -20,8 +20,16 @@ create table if not exists public.wishes_sync (
   created_at text not null default '',
   done_at text,
   tags jsonb not null default '[]'::jsonb,
+  photo_id text,
+  photo_path text,
+  memory_note text not null default '',
   updated_at timestamptz not null default now()
 );
+
+alter table public.wishes_sync
+  add column if not exists photo_id text,
+  add column if not exists photo_path text,
+  add column if not exists memory_note text not null default '';
 
 -- 3. 时光胶囊定时信箱（未到期正文由 Edge Function 服务端严格屏蔽）
 create table if not exists public.capsule_letters (
@@ -84,7 +92,7 @@ create table if not exists public.dual_letters (
   receipt jsonb
 );
 
--- 6. 双城共享配置（下一次见面日 + 双方生日 + M5.3 自定义快捷暗号）
+-- 6. 双城共享配置（下一次见面日 + 双方生日 + M5.3 自定义快捷暗号 + M5.5 双人档案）
 create table if not exists public.couple_settings (
   id text primary key default 'default',
   next_meet_date text not null default '2026-12-25',
@@ -93,12 +101,14 @@ create table if not exists public.couple_settings (
   beijing_birthday text not null default '07-31',
   lyg_birthday text not null default '04-09',
   custom_presets jsonb,
+  profiles jsonb,
   updated_by text,
   updated_at timestamptz not null default now()
 );
 
 alter table public.couple_settings
-  add column if not exists custom_presets jsonb;
+  add column if not exists custom_presets jsonb,
+  add column if not exists profiles jsonb;
 
 -- 7. 纪念日定时推送去重日志（防止同一天重复推送）
 create table if not exists public.reminder_logs (
@@ -228,7 +238,165 @@ create table if not exists public.shortcut_tokens (
 );
 
 alter table public.shortcut_tokens enable row level security;
+revoke all on table public.shortcut_tokens from anon, authenticated;
 grant all on table public.shortcut_tokens to service_role;
+
+-- =====================================================================
+-- 12. M5.5 双城车票足迹云端表
+-- =====================================================================
+create table if not exists public.couple_tickets (
+  id text primary key,
+  date text not null default '待定',
+  code text not null default 'MEM',
+  train_no text not null default '',
+  seat text not null default '',
+  gate text not null default '',
+  ticket_theme text not null default '',
+  route text not null default '北京 → 连云港',
+  from_city text not null default '北京',
+  to_city text not null default '',
+  coords jsonb,
+  distance_km integer not null default 0,
+  subtitle text not null default '双城重逢',
+  "desc" text not null default '',
+  status text not null default '待出票' check (status in ('已检票', '待出票')),
+  tags jsonb not null default '[]'::jsonb,
+  sort_order integer not null default 100,
+  updated_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.couple_tickets enable row level security;
+revoke all on table public.couple_tickets from anon, authenticated;
+grant all on table public.couple_tickets to service_role;
+
+insert into public.couple_tickets (id, date, code, route, from_city, to_city, coords, distance_km, subtitle, "desc", status, tags, sort_order)
+values
+  ('t1', '2026.08.08 – 08.09', 'ZZG', '北京 / 连云港 → 枣庄', '北京', '枣庄', '[117.3237,34.8105]'::jsonb, 620, '初遇 · 去了小猪家那边', '第一次奔赴，夏末的风吹过枣庄，小狗和小猪所有的故事从这一张车票开始。', '已检票', '["初遇","枣庄"]'::jsonb, 1),
+  ('t2', '2026.09', 'TNA', '双城专列 → 济南', '北京', '济南', '[117.1201,36.6512]'::jsonb, 410, '泉城重逢', '初秋的济南，在泉水与老街巷里慢慢走，把想念折进晚风里。', '已检票', '["重逢","济南"]'::jsonb, 2),
+  ('t3', '2026.10', 'LYG', '北京 → 连云港', '北京', '连云港', '[119.2216,34.5967]'::jsonb, 745, '奔赴山海', '来到小猪读书的城市，吹了她日常吹过的海风，走了她每天走过的路。', '已检票', '["山海","连云港"]'::jsonb, 3),
+  ('t4', '2026.11.01', 'XUZ', '京沪 / 徐连 → 徐州', '北京', '徐州', '[117.2841,34.2058]'::jsonb, 690, '彭城交汇', '在京沪与徐连的交汇点重逢，看晚秋日落，吃热气腾腾的烟火味道。', '已检票', '["交汇","徐州"]'::jsonb, 4),
+  ('t5', '2026.12', 'TBD', '双城 → 下一站', '北京', '淄博', '[118.0549,36.8135]'::jsonb, 470, '冬日筹备中', '也许是淄博的琉璃夜色，或是任何有你的地方——只要目的地写着你的名字。', '待出票', '["计划中","冬日"]'::jsonb, 5)
+on conflict (id) do nothing;
+
+-- =====================================================================
+-- 13. M5.5 纪念日大事记云端表
+-- =====================================================================
+create table if not exists public.couple_milestones (
+  id text primary key,
+  date text not null default '',
+  city text not null default '双城',
+  title text not null,
+  note text not null default '',
+  tags jsonb not null default '[]'::jsonb,
+  sort_order integer not null default 100,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.couple_milestones enable row level security;
+revoke all on table public.couple_milestones from anon, authenticated;
+grant all on table public.couple_milestones to service_role;
+
+insert into public.couple_milestones (id, date, city, title, note, tags, sort_order)
+values
+  ('m1', '2026.08.08', '枣庄', '夏末初遇', '小狗和小猪第一次在枣庄相聚，双城故事从这一天正式写下第一行。', '["初遇","纪念日"]'::jsonb, 1),
+  ('m2', '2026.09', '济南', '泉城重逢', '初秋在泉水与老街巷里慢慢散步，把攒了整月的想念折进晚风里。', '["重逢","济南"]'::jsonb, 2),
+  ('m3', '2026.10', '连云港', '奔赴山海', '许金阳来到渐姝君读书的城市，吹了她日常吹过的海风，走了她走过的路。', '["海风","连云港"]'::jsonb, 3),
+  ('m4', '2026.11.01', '徐州', '彭城交汇', '在京沪线与徐连线的交汇点重逢，看晚秋日落，吃热气腾腾的烟火味道。', '["晚秋","徐州"]'::jsonb, 4)
+on conflict (id) do nothing;
+
+-- =====================================================================
+-- 14. M5.5 每日一问 · 双人盲答表（双方答完前由服务端严格脱敏）
+-- =====================================================================
+create table if not exists public.daily_qa_entries (
+  date_key text primary key,
+  question_id text not null,
+  question_text text not null,
+  category text not null default '日常',
+  beijing_answer text,
+  beijing_answered_at timestamptz,
+  lyg_answer text,
+  lyg_answered_at timestamptz,
+  unlocked_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.daily_qa_entries enable row level security;
+revoke all on table public.daily_qa_entries from anon, authenticated;
+grant all on table public.daily_qa_entries to service_role;
+
+-- =====================================================================
+-- 15. M5.5 小狗 & 小猪心愿任务与积分兑换券小卖部
+-- =====================================================================
+create table if not exists public.couple_tasks (
+  id text primary key,
+  title text not null,
+  points integer not null default 10 check (points between 1 and 200),
+  assigned_to text not null check (assigned_to in ('beijing', 'lyg')),
+  created_by text not null check (created_by in ('beijing', 'lyg')),
+  status text not null default 'open' check (status in ('open', 'done', 'cancelled')),
+  note text not null default '',
+  completed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_couple_tasks_status_created
+  on public.couple_tasks (status, created_at desc);
+
+alter table public.couple_tasks enable row level security;
+revoke all on table public.couple_tasks from anon, authenticated;
+grant all on table public.couple_tasks to service_role;
+
+create table if not exists public.couple_coupons (
+  id text primary key,
+  title text not null,
+  icon text not null default '🎟️',
+  desc_text text not null default '',
+  cost integer not null default 30 check (cost between 1 and 500),
+  for_partner text not null default 'both' check (for_partner in ('both', 'beijing', 'lyg')),
+  created_by text not null default 'both',
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+alter table public.couple_coupons enable row level security;
+revoke all on table public.couple_coupons from anon, authenticated;
+grant all on table public.couple_coupons to service_role;
+
+insert into public.couple_coupons (id, title, icon, desc_text, cost, for_partner, created_by, active)
+values
+  ('cpn_massage', '见面捏肩按摩 20 分钟券', '💆', '科研搬砖辛苦啦，下次见面专属肩颈放松服务，不准偷工减料', 30, 'both', 'both', true),
+  ('cpn_feast', '指定下顿见面大餐券', '🍜', '火锅、烤肉、海鲜还是烧烤，这一顿由持券人全权拍板！', 50, 'both', 'both', true),
+  ('cpn_forgive', '无条件和好一次券', '🕊️', '有小别扭时亮出此券，立刻进入先抱抱再讲道理模式', 80, 'both', 'both', true),
+  ('cpn_photo', '专属胶片跟拍半天券', '📸', '全程当专职摄影师，耐心找角度拍满一卷出片照', 40, 'both', 'both', true),
+  ('cpn_voice', '睡前连麦唱歌/讲故事券', '🎤', '哄睡专属频道，点播一首歌或听一段温柔晚安故事', 25, 'both', 'both', true),
+  ('cpn_milktea', '远程点一杯奶茶外卖券', '🧋', '跨城投喂！立刻给对方点一杯自选甜度和加料的快乐水', 35, 'both', 'both', true)
+on conflict (id) do nothing;
+
+create table if not exists public.couple_redemptions (
+  id text primary key,
+  coupon_id text not null,
+  coupon_title text not null,
+  coupon_icon text not null default '🎟️',
+  cost integer not null default 0 check (cost >= 0),
+  redeemed_by text not null check (redeemed_by in ('beijing', 'lyg')),
+  for_partner text not null check (for_partner in ('beijing', 'lyg')),
+  status text not null default 'pending' check (status in ('pending', 'used')),
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  used_at timestamptz
+);
+
+create index if not exists idx_couple_redemptions_created
+  on public.couple_redemptions (created_at desc);
+
+alter table public.couple_redemptions enable row level security;
+revoke all on table public.couple_redemptions from anon, authenticated;
+grant all on table public.couple_redemptions to service_role;
 
 -- 可选（如需 5 分钟级更精准投递，可在 Supabase 启用 pg_cron + pg_net 后执行）：
 -- select cron.schedule(

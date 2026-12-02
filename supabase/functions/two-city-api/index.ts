@@ -33,6 +33,21 @@ import {
   maskShortcutToken,
   resolveShortcutUrgency
 } from './shortcuts.ts';
+import {
+  DEFAULT_COUPONS_SEED,
+  computePartnerWallet,
+  formatDailyQaForPartner,
+  getBeijingDateKey,
+  mapCouponRow,
+  mapMilestoneRow,
+  mapRedemptionRow,
+  mapTaskRow,
+  mapTicketRow,
+  pickDailyQuestion,
+  sanitizeMilestonePayload,
+  sanitizeProfilePatch,
+  sanitizeTicketPayload
+} from './m55.ts';
 
 const ALLOWED_ORIGINS = new Set([
   'https://gooddaybro.github.io',
@@ -354,6 +369,30 @@ async function batchSignPhotoUrls(
     }
   }
   return map;
+}
+
+function isPrivateBucketPhotoPath(rawPath: string): boolean {
+  const p = String(rawPath || '').trim();
+  if (!p || p.includes('..')) return false;
+  return /^(?:wishes|signals|beijing|lyg|photos)\//i.test(p);
+}
+
+async function computeWalletsFromDb() {
+  const [taskRows, redemptionRows, qaRows] = await Promise.all([
+    dbFetch('couple_tasks?select=assigned_to,status,points&status=eq.done').catch(() => null),
+    dbFetch('couple_redemptions?select=redeemed_by,cost,status').catch(() => null),
+    dbFetch('daily_qa_entries?select=beijing_answered_at,lyg_answered_at').catch(() => null)
+  ]);
+  const tasks = Array.isArray(taskRows) ? taskRows : [];
+  const redemptions = Array.isArray(redemptionRows) ? redemptionRows : [];
+  const qaList = Array.isArray(qaRows) ? qaRows : [];
+  const bjQaCount = qaList.filter((r: Record<string, unknown>) => Boolean(r.beijing_answered_at)).length;
+  const lygQaCount = qaList.filter((r: Record<string, unknown>) => Boolean(r.lyg_answered_at)).length;
+
+  return {
+    beijing: computePartnerWallet({ partner: 'beijing', tasks, redemptions, qaAnsweredCount: bjQaCount }),
+    lyg: computePartnerWallet({ partner: 'lyg', tasks, redemptions, qaAnsweredCount: lygQaCount })
+  };
 }
 
 interface PartnerPushExtras {
@@ -1102,7 +1141,13 @@ Deno.serve(async (req: Request) => {
         letterRows,
         settingsRows,
         photoRows,
-        scheduledRows
+        scheduledRows,
+        ticketRows,
+        milestoneRows,
+        dailyQaRows,
+        taskRows,
+        couponRows,
+        redemptionRows
       ] = await Promise.all([
         dbFetch('couple_moods?select=*'),
         dbFetch('wishes_sync?select=*&order=pinned.desc,updated_at.asc'),
@@ -1120,7 +1165,13 @@ Deno.serve(async (req: Request) => {
         dbFetch('couple_photos?select=*&order=created_at.desc&limit=60').catch(() => []),
         dbFetch(
           `scheduled_signals?from_partner=eq.${partner}&status=eq.pending&order=deliver_at.asc&limit=15`
-        ).catch(() => [])
+        ).catch(() => []),
+        dbFetch('couple_tickets?select=*&order=sort_order.asc,created_at.asc').catch(() => null),
+        dbFetch('couple_milestones?select=*&order=sort_order.asc,date.asc,created_at.asc').catch(() => null),
+        dbFetch('daily_qa_entries?select=*&order=date_key.desc&limit=60').catch(() => null),
+        dbFetch('couple_tasks?select=*&status=neq.cancelled&order=created_at.desc&limit=60').catch(() => null),
+        dbFetch('couple_coupons?select=*&active=eq.true&order=cost.asc,created_at.asc').catch(() => null),
+        dbFetch('couple_redemptions?select=*&order=created_at.desc&limit=60').catch(() => null)
       ]);
 
       const nowMs = Date.now();
@@ -1193,6 +1244,21 @@ Deno.serve(async (req: Request) => {
         : [];
       const customPresets = customPresetsRaw.length ? customPresetsRaw : null;
 
+      let profiles: Record<string, unknown> | undefined;
+      if (cfg && (cfg.profiles || cfg.beijing_birthday || cfg.lyg_birthday)) {
+        const rawProfiles = cfg.profiles && typeof cfg.profiles === 'object' ? cfg.profiles : {};
+        profiles = {
+          beijing: {
+            ...(rawProfiles.beijing && typeof rawProfiles.beijing === 'object' ? rawProfiles.beijing : {}),
+            ...(cfg.beijing_birthday && !rawProfiles.beijing?.birthday ? { birthday: String(cfg.beijing_birthday) } : {})
+          },
+          lyg: {
+            ...(rawProfiles.lyg && typeof rawProfiles.lyg === 'object' ? rawProfiles.lyg : {}),
+            ...(cfg.lyg_birthday && !rawProfiles.lyg?.birthday ? { birthday: String(cfg.lyg_birthday) } : {})
+          }
+        };
+      }
+
       const rawScheduled = Array.isArray(scheduledRows) ? scheduledRows : [];
       const scheduledImgMap = await batchSignPhotoUrls(
         rawScheduled.map((r: Record<string, unknown>) => String(r.image_path || '').trim()).filter(Boolean)
@@ -1200,6 +1266,34 @@ Deno.serve(async (req: Request) => {
       const scheduledSignals = rawScheduled.map((row: Record<string, unknown>) =>
         mapScheduledSignalRow(row, scheduledImgMap)
       );
+
+      const rawWishes = Array.isArray(wishRows) ? wishRows : [];
+      const wishPhotoPaths = rawWishes
+        .map((r: Record<string, unknown>) => String(r.photo_path || '').trim())
+        .filter((p) => isPrivateBucketPhotoPath(p));
+      const wishPhotoMap = await batchSignPhotoUrls(wishPhotoPaths);
+      const wishes = rawWishes.map((row: Record<string, unknown>) => {
+        const photoPath = String(row.photo_path || '').trim();
+        const photoUrl = isPrivateBucketPhotoPath(photoPath)
+          ? wishPhotoMap.get(photoPath) || ''
+          : photoPath.startsWith('./images/') || /^https?:\/\//i.test(photoPath)
+            ? photoPath
+            : '';
+        return {
+          id: String(row.id || ''),
+          text: String(row.text || ''),
+          done: Boolean(row.done),
+          pinned: Boolean(row.pinned),
+          author: String(row.author || 'both'),
+          createdAt: String(row.created_at || ''),
+          doneAt: row.done_at ? String(row.done_at) : null,
+          tags: Array.isArray(row.tags) ? row.tags : [],
+          photoId: String(row.photo_id || ''),
+          photoPath,
+          photoUrl,
+          memoryNote: String(row.memory_note || '')
+        };
+      });
 
       const rawPhotos = Array.isArray(photoRows) ? photoRows : [];
       const signedMap = await batchSignPhotoUrls(
@@ -1226,6 +1320,59 @@ Deno.serve(async (req: Request) => {
         })
         .filter((p) => Boolean(p.path));
 
+      const tickets = Array.isArray(ticketRows)
+        ? ticketRows.map((row: Record<string, unknown>) => mapTicketRow(row))
+        : undefined;
+
+      const milestones = Array.isArray(milestoneRows)
+        ? milestoneRows.map((row: Record<string, unknown>) => mapMilestoneRow(row))
+        : undefined;
+
+      const todayKey = getBeijingDateKey();
+      let dailyQa: Record<string, unknown> | undefined;
+      let bjQaCount = 0;
+      let lygQaCount = 0;
+      if (Array.isArray(dailyQaRows)) {
+        const todayRow =
+          dailyQaRows.find((r: Record<string, unknown>) => String(r.date_key) === todayKey) || null;
+        bjQaCount = dailyQaRows.filter((r: Record<string, unknown>) => Boolean(r.beijing_answered_at)).length;
+        lygQaCount = dailyQaRows.filter((r: Record<string, unknown>) => Boolean(r.lyg_answered_at)).length;
+        const history = dailyQaRows
+          .filter((r: Record<string, unknown>) => String(r.date_key) !== todayKey && r.beijing_answer && r.lyg_answer)
+          .slice(0, 15)
+          .map((r: Record<string, unknown>) => formatDailyQaForPartner(r, partner));
+        dailyQa = {
+          today: formatDailyQaForPartner(todayRow, partner, todayKey),
+          history
+        };
+      }
+
+      let shop: Record<string, unknown> | undefined;
+      if (Array.isArray(taskRows) || Array.isArray(couponRows) || Array.isArray(redemptionRows)) {
+        const rawTasks = Array.isArray(taskRows) ? taskRows : [];
+        const rawCoupons = Array.isArray(couponRows) && couponRows.length ? couponRows : DEFAULT_COUPONS_SEED;
+        const rawRedemptions = Array.isArray(redemptionRows) ? redemptionRows : [];
+        shop = {
+          wallets: {
+            beijing: computePartnerWallet({
+              partner: 'beijing',
+              tasks: rawTasks,
+              redemptions: rawRedemptions,
+              qaAnsweredCount: bjQaCount
+            }),
+            lyg: computePartnerWallet({
+              partner: 'lyg',
+              tasks: rawTasks,
+              redemptions: rawRedemptions,
+              qaAnsweredCount: lygQaCount
+            })
+          },
+          tasks: rawTasks.map((r: Record<string, unknown>) => mapTaskRow(r)),
+          coupons: rawCoupons.map((r: Record<string, unknown>) => mapCouponRow(r)),
+          redemptions: rawRedemptions.map((r: Record<string, unknown>) => mapRedemptionRow(r))
+        };
+      }
+
       const refreshedToken = auth.shouldRefresh ? await createToken(partner) : undefined;
       return jsonResp(
         {
@@ -1233,15 +1380,20 @@ Deno.serve(async (req: Request) => {
           partner,
           refreshedToken,
           nextMeet,
+          profiles,
+          tickets,
+          milestones,
           moods,
-          wishes: wishRows || [],
+          wishes,
           signals,
           signalStats,
           customPresets,
           scheduledSignals,
           capsules,
           letters,
-          cloudPhotos
+          cloudPhotos,
+          dailyQa,
+          shop
         },
         200,
         origin
@@ -2092,30 +2244,118 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ ok: true }, 200, origin);
     }
 
-    if (req.method === 'POST' && route === '/wishes/toggle') {
-      const { id, done, text } = await req.json();
-      await dbFetch(`wishes_sync?id=eq.${encodeURIComponent(String(id))}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          done: Boolean(done),
-          done_at: done ? new Date().toISOString().slice(0, 10) : null,
-          updated_at: new Date().toISOString()
-        })
+    if (req.method === 'POST' && route === '/wishes/upload-url') {
+      const body = await req.json().catch(() => ({}));
+      const mimeType = String(body?.mimeType || 'image/jpeg').toLowerCase();
+      const allowedExt: Record<string, string> = {
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp'
+      };
+      const ext = allowedExt[mimeType];
+      if (!ext) {
+        return jsonResp({ error: '仅支持 JPG / PNG / WebP 格式图片' }, 400, origin);
+      }
+      const randBytes = new Uint8Array(4);
+      crypto.getRandomValues(randBytes);
+      const randHex = Array.from(randBytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const id = `wp_${Date.now()}_${randHex}`;
+      const storagePath = `wishes/${partner}/${id}.${ext}`;
+      const signed = await storageFetch(`object/upload/sign/${PHOTO_BUCKET}/${storagePath}`, {
+        method: 'POST',
+        body: JSON.stringify({})
       });
-      if (done) {
+      const uploadUrl = toFullStorageUrl(signed?.url || '');
+      if (!uploadUrl) {
+        return jsonResp({ error: '签发心愿打卡照片上传地址失败' }, 500, origin);
+      }
+      return jsonResp(
+        {
+          ok: true,
+          id,
+          storagePath,
+          uploadUrl,
+          contentType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/wishes/toggle') {
+      const body = await req.json();
+      const { id, done, text } = body;
+      const hasPhotoUpdate =
+        body.photoId !== undefined || body.photoPath !== undefined || body.memoryNote !== undefined;
+      const photoId = String(body.photoId || '').trim().slice(0, 64);
+      const photoPath = String(body.photoPath || '').trim().slice(0, 240);
+      if (
+        photoPath &&
+        (photoPath.includes('..') ||
+          (!photoPath.startsWith('./images/') && !isPrivateBucketPhotoPath(photoPath)))
+      ) {
+        return jsonResp({ error: '无效的心愿打卡照片路径' }, 400, origin);
+      }
+      const memoryNote = String(body.memoryNote || '').trim().slice(0, 140);
+      const basePatch = {
+        done: Boolean(done),
+        done_at: done ? String(body.doneAt || new Date().toISOString().slice(0, 10)).slice(0, 16) : null,
+        updated_at: new Date().toISOString()
+      };
+      const richPatch = hasPhotoUpdate
+        ? {
+            ...basePatch,
+            photo_id: photoId || null,
+            photo_path: photoPath || null,
+            memory_note: memoryNote
+          }
+        : basePatch;
+
+      try {
+        await dbFetch(`wishes_sync?id=eq.${encodeURIComponent(String(id))}`, {
+          method: 'PATCH',
+          body: JSON.stringify(richPatch)
+        });
+      } catch (err) {
+        if (hasPhotoUpdate && isMissingColumnError(err)) {
+          await dbFetch(`wishes_sync?id=eq.${encodeURIComponent(String(id))}`, {
+            method: 'PATCH',
+            body: JSON.stringify(basePatch)
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const clientPhotoUrl = isPrivateBucketPhotoPath(photoPath)
+        ? (await batchSignPhotoUrls([photoPath], PHOTO_SIGNED_TTL_SEC)).get(photoPath) || ''
+        : photoPath;
+
+      if (done && !body.silent) {
+        const barkWishImg =
+          isPrivateBucketPhotoPath(photoPath) && !photoPath.endsWith('.webp')
+            ? (await batchSignPhotoUrls([photoPath], SIGNAL_IMAGE_BARK_TTL_SEC)).get(photoPath) || ''
+            : '';
+        const pushBody = memoryNote
+          ? `「${String(text || '双城心愿')}」\n${memoryNote}`
+          : String(text || '快打开纪念册看看我们的新进度~');
         await pushBarkToPartner(
           partner,
           `✨ ${sender.emoji} ${sender.name}点亮了一个双城心愿！`,
-          String(text || '快打开纪念册看看我们的新进度~'),
+          pushBody,
           {
             sound: 'glass',
             urlPath: '#checklist',
             group: '双城动态',
-            subtitle: `${sender.city} · 心愿进度 +1`
+            subtitle: `${sender.city} · 心愿打卡墙 +1`,
+            imageUrl: barkWishImg || undefined
           }
         );
       }
-      return jsonResp({ ok: true }, 200, origin);
+      return jsonResp({ ok: true, photoUrl: clientPhotoUrl || '' }, 200, origin);
     }
 
     if (req.method === 'DELETE' && route.startsWith('/wishes/')) {
@@ -2255,6 +2495,625 @@ Deno.serve(async (req: Request) => {
         }
       );
       return jsonResp({ ok: true }, 200, origin);
+    }
+
+    // ==================== M5.5 ROUTES ====================
+    if (req.method === 'POST' && route === '/tickets') {
+      const payload = await req.json().catch(() => ({}));
+      const row = sanitizeTicketPayload(payload, partner);
+      try {
+        await dbFetch('couple_tickets?on_conflict=id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify(row)
+        });
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 couple_tickets 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      await pushBarkToPartner(
+        partner,
+        `🎫 ${sender.emoji} ${sender.name}新增了一张双城车票`,
+        `${row.route} · ${row.date}${row.subtitle ? `（${row.subtitle}）` : ''}`,
+        {
+          urgency: 'quiet',
+          sound: 'silence',
+          group: '双城足迹',
+          subtitle: `${sender.city} · 双城车票已云同步`,
+          urlPath: '#footprints'
+        }
+      );
+      return jsonResp({ ok: true, ticket: mapTicketRow(row) }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/tickets/toggle') {
+      const body = await req.json().catch(() => ({}));
+      const rawId = String(body?.id || '').trim();
+      if (!rawId) return jsonResp({ error: '缺少车票 ID' }, 400, origin);
+      const nextStatus = body?.status === '已检票' ? '已检票' : '待出票';
+      try {
+        const existing = await dbFetch(
+          `couple_tickets?id=eq.${encodeURIComponent(rawId)}&select=*&limit=1`
+        );
+        if (existing?.[0]) {
+          await dbFetch(`couple_tickets?id=eq.${encodeURIComponent(rawId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: nextStatus,
+              updated_by: partner,
+              updated_at: new Date().toISOString()
+            })
+          });
+        } else {
+          // Upsert fallback if user toggled a ticket that was originally only on client
+          const row = sanitizeTicketPayload({ ...body, id: rawId, status: nextStatus }, partner);
+          await dbFetch('couple_tickets?on_conflict=id', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates' },
+            body: JSON.stringify(row)
+          });
+        }
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 couple_tickets 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      if (nextStatus === '已检票') {
+        const trainLabel = String(body?.trainNo || '').trim().toUpperCase() || '复兴号双城专列';
+        const destLabel = String(body?.toCity || body?.route || '你的城市').trim();
+        await pushBarkToPartner(
+          partner,
+          `🚄 ${sender.emoji} ${sender.name}检票登上了 ${trainLabel}！`,
+          `正在奔赴「${destLabel}」，跨越山海来见你啦 🫂`,
+          {
+            sound: 'bell',
+            group: '双城足迹',
+            subtitle: `${sender.city} · 车票已检票盖章`,
+            urlPath: '#footprints'
+          }
+        );
+      }
+      return jsonResp({ ok: true, id: rawId, status: nextStatus }, 200, origin);
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/tickets/')) {
+      const id = decodeURIComponent(route.replace('/tickets/', '')).trim();
+      if (!id) return jsonResp({ error: '缺少车票 ID' }, 400, origin);
+      try {
+        await dbFetch(`couple_tickets?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (err) {
+        if (!isMissingRelationError(err)) throw err;
+      }
+      return jsonResp({ ok: true, id }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/settings/profile') {
+      const body = await req.json().catch(() => ({}));
+      const targetPartner: 'beijing' | 'lyg' = body?.partnerId === 'lyg' ? 'lyg' : 'beijing';
+      const patch = sanitizeProfilePatch(body);
+
+      const settingsRows = await dbFetch('couple_settings?id=eq.default&limit=1').catch(() => []);
+      const existingCfg = settingsRows?.[0] || {};
+      const existingProfiles =
+        existingCfg?.profiles && typeof existingCfg.profiles === 'object' ? existingCfg.profiles : {};
+      const nextProfiles = {
+        ...existingProfiles,
+        [targetPartner]: {
+          ...(existingProfiles[targetPartner] && typeof existingProfiles[targetPartner] === 'object'
+            ? existingProfiles[targetPartner]
+            : {}),
+          name: patch.name ?? existingProfiles[targetPartner]?.name,
+          nickname: patch.nickname ?? existingProfiles[targetPartner]?.nickname,
+          role: patch.role ?? existingProfiles[targetPartner]?.role,
+          birthday: patch.birthday,
+          tags: patch.tags ?? existingProfiles[targetPartner]?.tags,
+          motto: patch.motto ?? existingProfiles[targetPartner]?.motto
+        }
+      };
+
+      const upsertPayload: Record<string, unknown> = {
+        id: 'default',
+        profiles: nextProfiles,
+        updated_by: partner,
+        updated_at: new Date().toISOString()
+      };
+      if (patch.birthdayMonthDay) {
+        if (targetPartner === 'beijing') {
+          upsertPayload.beijing_birthday = patch.birthdayMonthDay;
+        } else {
+          upsertPayload.lyg_birthday = patch.birthdayMonthDay;
+        }
+      }
+
+      try {
+        await dbFetch('couple_settings?on_conflict=id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify(upsertPayload)
+        });
+      } catch (err) {
+        if (isMissingColumnError(err)) {
+          // Even before M5.5 profiles column exists, still sync birthday columns if present
+          const bdayOnly: Record<string, unknown> = {
+            id: 'default',
+            updated_by: partner,
+            updated_at: new Date().toISOString()
+          };
+          if (patch.birthdayMonthDay) {
+            if (targetPartner === 'beijing') bdayOnly.beijing_birthday = patch.birthdayMonthDay;
+            else bdayOnly.lyg_birthday = patch.birthdayMonthDay;
+          }
+          await dbFetch('couple_settings?on_conflict=id', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates' },
+            body: JSON.stringify(bdayOnly)
+          });
+          return jsonResp(
+            { ok: true, profiles: nextProfiles, birthdaySynced: Boolean(patch.birthdayMonthDay), schemaMigrated: false },
+            200,
+            origin
+          );
+        }
+        throw err;
+      }
+
+      await pushBarkToPartner(
+        partner,
+        `✏️ ${sender.emoji} ${sender.name}更新了双城档案`,
+        patch.birthdayMonthDay
+          ? `资料已双端同步，生日提醒日已联动为 ${patch.birthdayMonthDay}`
+          : '双人档案与签名已双端云同步 ✨',
+        {
+          urgency: 'quiet',
+          sound: 'silence',
+          group: '双城动态',
+          urlPath: '#about'
+        }
+      );
+
+      return jsonResp(
+        {
+          ok: true,
+          profiles: nextProfiles,
+          birthdaySynced: Boolean(patch.birthdayMonthDay),
+          birthdayMonthDay: patch.birthdayMonthDay
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/milestones') {
+      const payload = await req.json().catch(() => ({}));
+      const row = sanitizeMilestonePayload(payload, partner);
+      if (!row.title) {
+        return jsonResp({ error: '请填写大事记标题' }, 400, origin);
+      }
+      try {
+        await dbFetch('couple_milestones?on_conflict=id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates' },
+          body: JSON.stringify(row)
+        });
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 couple_milestones 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      await pushBarkToPartner(
+        partner,
+        `✨ ${sender.emoji} ${sender.name}记录了新大事记`,
+        `${row.date} · ${row.city} · 《${row.title}》`,
+        {
+          urgency: 'quiet',
+          sound: 'silence',
+          group: '双城动态',
+          urlPath: '#about'
+        }
+      );
+      return jsonResp({ ok: true, milestone: mapMilestoneRow(row) }, 200, origin);
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/milestones/')) {
+      const id = decodeURIComponent(route.replace('/milestones/', '')).trim();
+      if (!id) return jsonResp({ error: '缺少大事记 ID' }, 400, origin);
+      try {
+        await dbFetch(`couple_milestones?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (err) {
+        if (!isMissingRelationError(err)) throw err;
+      }
+      return jsonResp({ ok: true, id }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/daily-qa/answer') {
+      const body = await req.json().catch(() => ({}));
+      const answerText = String(body?.answer || '')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+        .slice(0, 300);
+      if (!answerText) {
+        return jsonResp({ error: '请先写下你的回答哦~' }, 400, origin);
+      }
+
+      const todayKey = getBeijingDateKey();
+      const question = pickDailyQuestion(todayKey);
+      const nowIso = new Date().toISOString();
+
+      let existing: Record<string, unknown> | null = null;
+      try {
+        const rows = await dbFetch(
+          `daily_qa_entries?date_key=eq.${encodeURIComponent(todayKey)}&select=*&limit=1`
+        );
+        existing = rows?.[0] || null;
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 daily_qa_entries 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      const alreadyAnsweredByMe = Boolean(
+        partner === 'beijing' ? existing?.beijing_answered_at : existing?.lyg_answered_at
+      );
+      const otherAlreadyAnswered = Boolean(
+        partner === 'beijing' ? existing?.lyg_answer : existing?.beijing_answer
+      );
+      const wasUnlocked = Boolean(existing?.unlocked_at);
+      const nowUnlocked = otherAlreadyAnswered;
+
+      const rowPayload: Record<string, unknown> = {
+        date_key: todayKey,
+        question_id: String(existing?.question_id || question.id),
+        question_text: String(existing?.question_text || question.text),
+        category: String(existing?.category || question.category),
+        beijing_answer: partner === 'beijing' ? answerText : existing?.beijing_answer ?? null,
+        beijing_answered_at: partner === 'beijing' ? nowIso : existing?.beijing_answered_at ?? null,
+        lyg_answer: partner === 'lyg' ? answerText : existing?.lyg_answer ?? null,
+        lyg_answered_at: partner === 'lyg' ? nowIso : existing?.lyg_answered_at ?? null,
+        unlocked_at: nowUnlocked ? existing?.unlocked_at || nowIso : null,
+        updated_at: nowIso
+      };
+
+      await dbFetch('daily_qa_entries?on_conflict=date_key', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify(rowPayload)
+      });
+
+      if (nowUnlocked && !wasUnlocked) {
+        await pushBarkToPartner(
+          partner,
+          `🔓 今日一问双人答案已揭晓！`,
+          `小狗和小猪都写完啦，快点开看看${sender.nick}的回答 💓`,
+          {
+            sound: 'bell',
+            group: '双城互动',
+            subtitle: `${question.category} · 每日一问`,
+            urlPath: '#daily-play'
+          }
+        );
+      } else if (!alreadyAnsweredByMe && !nowUnlocked) {
+        const previewQ = String(rowPayload.question_text || '').slice(0, 24);
+        await pushBarkToPartner(
+          partner,
+          `💭 ${sender.emoji} ${sender.name}已写好今日一问`,
+          `等你回答完「${previewQ}…」后同步揭晓双方答案！`,
+          {
+            sound: 'glass',
+            group: '双城互动',
+            subtitle: `${sender.city} · 双人盲答等你揭晓`,
+            urlPath: '#daily-play'
+          }
+        );
+      }
+
+      const wallets = await computeWalletsFromDb().catch(() => null);
+      return jsonResp(
+        {
+          ok: true,
+          entry: formatDailyQaForPartner(rowPayload, partner, todayKey),
+          unlocked: nowUnlocked,
+          firstTimeAwarded: !alreadyAnsweredByMe,
+          ...(wallets ? { wallets } : {})
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/shop/tasks') {
+      const body = await req.json().catch(() => ({}));
+      const title = String(body?.title || '').trim().slice(0, 60);
+      if (!title) return jsonResp({ error: '请填写任务内容~' }, 400, origin);
+      const points = Math.max(1, Math.min(200, Math.floor(Number(body?.points) || 10)));
+      const assignedTo: 'beijing' | 'lyg' =
+        body?.assignedTo === 'beijing' || body?.assignedTo === 'lyg'
+          ? body.assignedTo
+          : partner === 'beijing'
+            ? 'lyg'
+            : 'beijing';
+      const note = String(body?.note || '').trim().slice(0, 120);
+      const row = {
+        id: String(body?.id || `tsk_${Date.now()}`).slice(0, 48),
+        title,
+        points,
+        assigned_to: assignedTo,
+        created_by: partner,
+        status: 'open',
+        note,
+        created_at: new Date().toISOString()
+      };
+
+      try {
+        await dbFetch('couple_tasks', { method: 'POST', body: JSON.stringify(row) });
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 couple_tasks 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      if (assignedTo !== partner) {
+        await pushBarkToPartner(
+          partner,
+          `🎯 ${sender.emoji} ${sender.name}派来一个心愿任务 (+${points}分)`,
+          `${title}${note ? `\n${note}` : ''}`,
+          {
+            sound: 'glass',
+            group: '双城互动',
+            subtitle: `${sender.city} · 双城积分任务`,
+            urlPath: '#daily-play'
+          }
+        );
+      }
+      return jsonResp({ ok: true, task: mapTaskRow(row) }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/shop/tasks/complete') {
+      const body = await req.json().catch(() => ({}));
+      const rawId = String(body?.id || '').trim();
+      if (!rawId) return jsonResp({ error: '缺少任务 ID' }, 400, origin);
+      const targetId = encodeURIComponent(rawId);
+
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = await dbFetch(`couple_tasks?id=eq.${targetId}&select=*&limit=1`);
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未建立 couple_tasks 表' }, 503, origin);
+        }
+        throw err;
+      }
+
+      const row = rows?.[0];
+      if (!row) return jsonResp({ error: '未找到该条任务' }, 404, origin);
+      if (row.status === 'done') {
+        const wallets = await computeWalletsFromDb().catch(() => null);
+        return jsonResp({ ok: true, alreadyDone: true, task: mapTaskRow(row), ...(wallets ? { wallets } : {}) }, 200, origin);
+      }
+
+      const nowIso = new Date().toISOString();
+      await dbFetch(`couple_tasks?id=eq.${targetId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'done', completed_at: nowIso })
+      });
+
+      const assigneeName = row.assigned_to === 'lyg' ? '渐姝君（小猪）' : '许金阳（小狗）';
+      await pushBarkToPartner(
+        partner,
+        `🎉 任务达成！${assigneeName} +${row.points} 积分`,
+        `已完成「${row.title}」，快去双城小卖部攒券兑换吧 ✨`,
+        {
+          sound: 'glass',
+          group: '双城互动',
+          subtitle: `${sender.city} · 任务奖励入账`,
+          urlPath: '#daily-play'
+        }
+      );
+
+      const wallets = await computeWalletsFromDb().catch(() => null);
+      return jsonResp(
+        {
+          ok: true,
+          task: mapTaskRow({ ...row, status: 'done', completed_at: nowIso }),
+          ...(wallets ? { wallets } : {})
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/shop/tasks/')) {
+      const id = decodeURIComponent(route.replace('/shop/tasks/', '')).trim();
+      if (!id) return jsonResp({ error: '缺少任务 ID' }, 400, origin);
+      try {
+        await dbFetch(`couple_tasks?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'cancelled' })
+        });
+      } catch (err) {
+        if (!isMissingRelationError(err)) throw err;
+      }
+      const wallets = await computeWalletsFromDb().catch(() => null);
+      return jsonResp({ ok: true, id, ...(wallets ? { wallets } : {}) }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/shop/coupons') {
+      const body = await req.json().catch(() => ({}));
+      const title = String(body?.title || '').trim().slice(0, 40);
+      if (!title) return jsonResp({ error: '请填写兑换券名称' }, 400, origin);
+      const icon = String(body?.icon || '🎟️').trim().slice(0, 8) || '🎟️';
+      const descText = String(body?.desc || '').trim().slice(0, 100);
+      const cost = Math.max(1, Math.min(500, Math.floor(Number(body?.cost) || 30)));
+      const forPartner =
+        body?.forPartner === 'beijing' || body?.forPartner === 'lyg' ? body.forPartner : 'both';
+
+      const row = {
+        id: String(body?.id || `cpn_${Date.now()}`).slice(0, 48),
+        title,
+        icon,
+        desc_text: descText,
+        cost,
+        for_partner: forPartner,
+        created_by: partner,
+        active: true,
+        created_at: new Date().toISOString()
+      };
+      try {
+        await dbFetch('couple_coupons', { method: 'POST', body: JSON.stringify(row) });
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 couple_coupons 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      await pushBarkToPartner(
+        partner,
+        `🛍️ ${sender.emoji} ${sender.name}上架了新兑换券`,
+        `${icon} ${title}（${cost} 积分）`,
+        {
+          urgency: 'quiet',
+          sound: 'silence',
+          group: '双城互动',
+          urlPath: '#daily-play'
+        }
+      );
+      return jsonResp({ ok: true, coupon: mapCouponRow(row) }, 200, origin);
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/shop/coupons/')) {
+      const id = decodeURIComponent(route.replace('/shop/coupons/', '')).trim();
+      if (!id) return jsonResp({ error: '缺少兑换券 ID' }, 400, origin);
+      try {
+        await dbFetch(`couple_coupons?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ active: false })
+        });
+      } catch (err) {
+        if (!isMissingRelationError(err)) throw err;
+      }
+      return jsonResp({ ok: true, id }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/shop/redeem') {
+      const body = await req.json().catch(() => ({}));
+      const couponId = String(body?.couponId || '').trim();
+      if (!couponId) return jsonResp({ error: '请选择要兑换的券~' }, 400, origin);
+      const note = String(body?.note || '').trim().slice(0, 100);
+
+      let couponRow: Record<string, unknown> | null = null;
+      try {
+        const found = await dbFetch(
+          `couple_coupons?id=eq.${encodeURIComponent(couponId)}&active=eq.true&select=*&limit=1`
+        );
+        couponRow = found?.[0] || DEFAULT_COUPONS_SEED.find((c) => c.id === couponId) || null;
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未执行 M5.5 建表 SQL（缺少 couple_coupons 表）' }, 503, origin);
+        }
+        throw err;
+      }
+
+      if (!couponRow) {
+        return jsonResp({ error: '这张兑换券已下架或不存在~' }, 404, origin);
+      }
+
+      const cost = Math.max(1, Math.floor(Number(couponRow.cost) || 30));
+      const walletsBefore = await computeWalletsFromDb();
+      const myBalance = walletsBefore[partner].balance;
+      if (myBalance < cost) {
+        return jsonResp(
+          { error: `当前积分 ${myBalance} 分，还差 ${cost - myBalance} 分哦~ 答每日一问或做任务攒攒吧！` },
+          400,
+          origin
+        );
+      }
+
+      const otherPartner: 'beijing' | 'lyg' = partner === 'beijing' ? 'lyg' : 'beijing';
+      const redemptionRow = {
+        id: `red_${Date.now()}`,
+        coupon_id: String(couponRow.id),
+        coupon_title: String(couponRow.title),
+        coupon_icon: String(couponRow.icon || '🎟️'),
+        cost,
+        redeemed_by: partner,
+        for_partner: otherPartner,
+        status: 'pending',
+        note,
+        created_at: new Date().toISOString()
+      };
+
+      await dbFetch('couple_redemptions', { method: 'POST', body: JSON.stringify(redemptionRow) });
+
+      await pushBarkToPartner(
+        partner,
+        `🎟️ ${sender.emoji} ${sender.name}兑换了「${redemptionRow.coupon_title}」`,
+        `消耗 ${cost} 积分${note ? ` · 留言：${note}` : ' · 等你兑现核销哦~'}`,
+        {
+          sound: 'bell',
+          group: '双城互动',
+          subtitle: `${sender.city} · 双城小卖部新订单`,
+          urlPath: '#daily-play'
+        }
+      );
+
+      const wallets = await computeWalletsFromDb().catch(() => null);
+      return jsonResp(
+        {
+          ok: true,
+          redemption: mapRedemptionRow(redemptionRow),
+          ...(wallets ? { wallets } : {})
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/shop/redemptions/use') {
+      const body = await req.json().catch(() => ({}));
+      const rawId = String(body?.id || '').trim();
+      if (!rawId) return jsonResp({ error: '缺少兑换单 ID' }, 400, origin);
+      const targetId = encodeURIComponent(rawId);
+
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = await dbFetch(`couple_redemptions?id=eq.${targetId}&select=*&limit=1`);
+      } catch (err) {
+        if (isMissingRelationError(err)) {
+          return jsonResp({ error: '数据库尚未建立 couple_redemptions 表' }, 503, origin);
+        }
+        throw err;
+      }
+
+      const row = rows?.[0];
+      if (!row) return jsonResp({ error: '未找到该张兑换券订单' }, 404, origin);
+      const nowIso = new Date().toISOString();
+      await dbFetch(`couple_redemptions?id=eq.${targetId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'used', used_at: nowIso })
+      });
+
+      await pushBarkToPartner(
+        partner,
+        `✅ 「${row.coupon_title}」已核销兑现！`,
+        `${sender.emoji} ${sender.name}刚刚盖章核销了这张专属兑换券 💛`,
+        {
+          sound: 'glass',
+          group: '双城互动',
+          subtitle: `${sender.city} · 双城小卖部核销`,
+          urlPath: '#daily-play'
+        }
+      );
+
+      return jsonResp({ ok: true, id: String(row.id), usedAt: nowIso }, 200, origin);
     }
 
     return jsonResp({ error: 'Not Found' }, 404, origin);
