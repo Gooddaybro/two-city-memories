@@ -69,8 +69,47 @@ export function computeCloudSyncFingerprint(state) {
           note: s.nextMeet.note || ''
         }
       : null,
+    profiles: {
+      beijing: s.couple?.partners?.beijing
+        ? {
+            name: s.couple.partners.beijing.name || '',
+            nickname: s.couple.partners.beijing.nickname || '',
+            role: s.couple.partners.beijing.role || '',
+            birthday: s.couple.partners.beijing.birthday || '',
+            tags: Array.isArray(s.couple.partners.beijing.tags) ? s.couple.partners.beijing.tags : [],
+            motto: s.couple.partners.beijing.motto || ''
+          }
+        : null,
+      lyg: s.couple?.partners?.lyg
+        ? {
+            name: s.couple.partners.lyg.name || '',
+            nickname: s.couple.partners.lyg.nickname || '',
+            role: s.couple.partners.lyg.role || '',
+            birthday: s.couple.partners.lyg.birthday || '',
+            tags: Array.isArray(s.couple.partners.lyg.tags) ? s.couple.partners.lyg.tags : [],
+            motto: s.couple.partners.lyg.motto || ''
+          }
+        : null
+    },
+    tickets: Array.isArray(s.tickets) ? s.tickets : [],
+    milestones: Array.isArray(s.milestones) ? s.milestones : [],
     moods: s.moods || null,
-    wishes: Array.isArray(s.wishes) ? s.wishes : [],
+    // Exclude rotating signed photoUrl so silent polling never re-renders wishlist unnecessarily
+    wishes: Array.isArray(s.wishes)
+      ? s.wishes.map((w) => ({
+          id: w.id,
+          text: w.text,
+          done: Boolean(w.done),
+          pinned: Boolean(w.pinned),
+          author: w.author || 'both',
+          createdAt: w.createdAt || '',
+          doneAt: w.doneAt || null,
+          tags: Array.isArray(w.tags) ? w.tags : [],
+          photoId: w.photoId || '',
+          photoPath: w.photoPath || '',
+          memoryNote: w.memoryNote || ''
+        }))
+      : [],
     signals: Array.isArray(s.signals)
       ? s.signals.map((sig) => ({
           id: sig.id,
@@ -127,7 +166,9 @@ export function computeCloudSyncFingerprint(state) {
         updatedAt: s.letters?.lyg?.updatedAt || '',
         receipt: s.letters?.lyg?.receipt || null
       }
-    }
+    },
+    dailyQa: s.dailyQa || null,
+    shop: s.shop || null
   });
 }
 
@@ -140,6 +181,21 @@ export function applyCloudSyncDraft(draft, data, { preserveOlder = false } = {})
       note: data.nextMeet.note ?? draft.nextMeet?.note ?? ''
     };
   }
+  if (data.profiles && typeof data.profiles === 'object' && draft.couple?.partners) {
+    for (const pid of ['beijing', 'lyg']) {
+      const patch = data.profiles[pid];
+      if (!patch || typeof patch !== 'object' || !draft.couple.partners[pid]) continue;
+      const target = draft.couple.partners[pid];
+      if (typeof patch.name === 'string' && patch.name.trim()) target.name = patch.name.trim();
+      if (typeof patch.nickname === 'string' && patch.nickname.trim()) target.nickname = patch.nickname.trim();
+      if (typeof patch.role === 'string' && patch.role.trim()) target.role = patch.role.trim();
+      if (typeof patch.birthday === 'string') target.birthday = patch.birthday.trim();
+      if (Array.isArray(patch.tags) && patch.tags.length) target.tags = patch.tags;
+      if (typeof patch.motto === 'string' && patch.motto.trim()) target.motto = patch.motto.trim();
+    }
+  }
+  if (Array.isArray(data.tickets)) draft.tickets = data.tickets;
+  if (Array.isArray(data.milestones)) draft.milestones = data.milestones;
   if (data.moods?.beijing) draft.moods.beijing = data.moods.beijing;
   if (data.moods?.lyg) draft.moods.lyg = data.moods.lyg;
   if (Array.isArray(data.wishes)) draft.wishes = data.wishes;
@@ -173,6 +229,12 @@ export function applyCloudSyncDraft(draft, data, { preserveOlder = false } = {})
     draft.letters.lyg.text = data.letters.lyg.text;
     draft.letters.lyg.updatedAt = data.letters.lyg.updatedAt || draft.letters.lyg.updatedAt;
     draft.letters.lyg.receipt = data.letters.lyg.receipt ?? null;
+  }
+  if (data.dailyQa && typeof data.dailyQa === 'object') {
+    draft.dailyQa = data.dailyQa;
+  }
+  if (data.shop && typeof data.shop === 'object') {
+    draft.shop = data.shop;
   }
 }
 

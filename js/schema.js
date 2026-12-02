@@ -12,6 +12,10 @@ import {
   normalizeCustomPresets,
   SIGNAL_NOTE_MAX_LENGTH
 } from './utils/stage5-signal-logic.js';
+import {
+  DEFAULT_COUPONS,
+  STARTING_COUPON_POINTS
+} from './utils/stage5-m55-logic.js';
 
 export { SCHEMA_VERSION, CORE_WISH_TEXT };
 
@@ -174,7 +178,11 @@ function normalizeWish(item, idx) {
     author: typeof src.author === 'string' && src.author.trim() ? src.author.trim() : 'both',
     createdAt: typeof src.createdAt === 'string' && src.createdAt.trim() ? src.createdAt.trim() : '',
     doneAt: typeof src.doneAt === 'string' && src.doneAt.trim() ? src.doneAt.trim() : null,
-    tags: normalizeStringArray(src.tags, isCore ? ['核心心愿', '未来'] : [])
+    tags: normalizeStringArray(src.tags, isCore ? ['核心心愿', '未来'] : []),
+    photoId: typeof src.photoId === 'string' ? src.photoId.trim() : '',
+    photoPath: typeof src.photoPath === 'string' ? src.photoPath.trim() : '',
+    photoUrl: typeof src.photoUrl === 'string' ? src.photoUrl.trim() : '',
+    memoryNote: typeof src.memoryNote === 'string' ? src.memoryNote.trim().slice(0, 140) : ''
   };
 }
 
@@ -312,6 +320,107 @@ function normalizeCapsule(item, idx) {
   };
 }
 
+function normalizeDailyQaEntry(input) {
+  if (!isPlainObject(input)) return null;
+  const dateKey = typeof input.dateKey === 'string' ? input.dateKey.trim() : '';
+  if (!dateKey) return null;
+  return {
+    dateKey,
+    questionId: typeof input.questionId === 'string' && input.questionId.trim() ? input.questionId.trim() : 'q01',
+    questionText: typeof input.questionText === 'string' ? input.questionText.trim() : '',
+    category: typeof input.category === 'string' && input.category.trim() ? input.category.trim() : '日常',
+    beijingAnswered: Boolean(input.beijingAnswered || (typeof input.beijingAnswer === 'string' && input.beijingAnswer.trim())),
+    lygAnswered: Boolean(input.lygAnswered || (typeof input.lygAnswer === 'string' && input.lygAnswer.trim())),
+    beijingAnswer: typeof input.beijingAnswer === 'string' && input.beijingAnswer.trim() ? input.beijingAnswer.trim() : null,
+    lygAnswer: typeof input.lygAnswer === 'string' && input.lygAnswer.trim() ? input.lygAnswer.trim() : null,
+    beijingAnsweredAt: typeof input.beijingAnsweredAt === 'string' ? input.beijingAnsweredAt.trim() : null,
+    lygAnsweredAt: typeof input.lygAnsweredAt === 'string' ? input.lygAnsweredAt.trim() : null,
+    unlocked: Boolean(input.unlocked),
+    unlockedAt: typeof input.unlockedAt === 'string' ? input.unlockedAt.trim() : null
+  };
+}
+
+function normalizeDailyQa(input) {
+  const src = isPlainObject(input) ? input : {};
+  const today = normalizeDailyQaEntry(src.today);
+  const history = Array.isArray(src.history)
+    ? src.history.map(normalizeDailyQaEntry).filter(Boolean).slice(0, 20)
+    : [];
+  return { today, history };
+}
+
+function normalizeWallet(input) {
+  const src = isPlainObject(input) ? input : {};
+  const balance = Number(src.balance);
+  const earned = Number(src.earned);
+  const spent = Number(src.spent);
+  return {
+    balance: Number.isFinite(balance) ? Math.max(0, Math.floor(balance)) : STARTING_COUPON_POINTS,
+    earned: Number.isFinite(earned) ? Math.max(0, Math.floor(earned)) : 0,
+    spent: Number.isFinite(spent) ? Math.max(0, Math.floor(spent)) : 0
+  };
+}
+
+function normalizeShop(input) {
+  const src = isPlainObject(input) ? input : {};
+  const walletsSrc = isPlainObject(src.wallets) ? src.wallets : {};
+  const tasks = Array.isArray(src.tasks)
+    ? src.tasks
+        .filter((t) => isPlainObject(t) && typeof t.title === 'string' && t.title.trim())
+        .map((t, idx) => ({
+          id: typeof t.id === 'string' && t.id.trim() ? t.id.trim() : `tsk_${idx + 1}`,
+          title: t.title.trim().slice(0, 60),
+          points: Math.max(1, Math.min(200, Math.floor(Number(t.points) || 10))),
+          assignedTo: t.assignedTo === 'lyg' ? 'lyg' : 'beijing',
+          createdBy: t.createdBy === 'lyg' ? 'lyg' : 'beijing',
+          status: t.status === 'done' || t.status === 'cancelled' ? t.status : 'open',
+          note: typeof t.note === 'string' ? t.note.trim().slice(0, 120) : '',
+          completedAt: typeof t.completedAt === 'string' ? t.completedAt.trim() : null,
+          createdAt: typeof t.createdAt === 'string' ? t.createdAt.trim() : ''
+        }))
+    : [];
+  const rawCoupons = Array.isArray(src.coupons) && src.coupons.length ? src.coupons : DEFAULT_COUPONS;
+  const coupons = rawCoupons
+    .filter((c) => isPlainObject(c) && typeof c.title === 'string' && c.title.trim())
+    .map((c, idx) => ({
+      id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `cpn_${idx + 1}`,
+      title: c.title.trim().slice(0, 40),
+      icon: typeof c.icon === 'string' && c.icon.trim() ? c.icon.trim().slice(0, 8) : '🎟️',
+      desc: typeof c.desc === 'string' ? c.desc.trim().slice(0, 100) : '',
+      cost: Math.max(1, Math.min(500, Math.floor(Number(c.cost) || 30))),
+      forPartner: c.forPartner === 'beijing' || c.forPartner === 'lyg' ? c.forPartner : 'both',
+      createdBy: typeof c.createdBy === 'string' && c.createdBy.trim() ? c.createdBy.trim() : 'both',
+      active: c.active !== false
+    }));
+  const redemptions = Array.isArray(src.redemptions)
+    ? src.redemptions
+        .filter((r) => isPlainObject(r))
+        .map((r, idx) => ({
+          id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `red_${idx + 1}`,
+          couponId: typeof r.couponId === 'string' ? r.couponId.trim() : '',
+          couponTitle: typeof r.couponTitle === 'string' ? r.couponTitle.trim() : '双城兑换券',
+          couponIcon: typeof r.couponIcon === 'string' && r.couponIcon.trim() ? r.couponIcon.trim() : '🎟️',
+          cost: Math.max(0, Math.floor(Number(r.cost) || 0)),
+          redeemedBy: r.redeemedBy === 'lyg' ? 'lyg' : 'beijing',
+          forPartner: r.forPartner === 'lyg' ? 'lyg' : 'beijing',
+          status: r.status === 'used' ? 'used' : 'pending',
+          note: typeof r.note === 'string' ? r.note.trim().slice(0, 100) : '',
+          createdAt: typeof r.createdAt === 'string' ? r.createdAt.trim() : '',
+          usedAt: typeof r.usedAt === 'string' ? r.usedAt.trim() : null
+        }))
+    : [];
+
+  return {
+    wallets: {
+      beijing: normalizeWallet(walletsSrc.beijing),
+      lyg: normalizeWallet(walletsSrc.lyg)
+    },
+    tasks,
+    coupons,
+    redemptions
+  };
+}
+
 export function createDefaultState() {
   return deepClone(DEFAULT_STATE);
 }
@@ -429,7 +538,9 @@ export function normalizeState(input) {
       ? input.cloudPhotos
           .map((item, idx) => normalizePhoto({ ...item, isCloud: true }, idx))
           .filter((p) => Boolean(p.path))
-      : []
+      : [],
+    dailyQa: normalizeDailyQa(input.dailyQa),
+    shop: normalizeShop(input.shop)
   };
 }
 

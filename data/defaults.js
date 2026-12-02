@@ -399,5 +399,18 @@ export const DEFAULT_STATE = {
       receipt: null
     }
   ],
-  cloudPhotos: []
+  cloudPhotos: [],
+  dailyQa: {
+    today: null,
+    history: []
+  },
+  shop: {
+    wallets: {
+      beijing: { balance: 50, earned: 0, spent: 0 },
+      lyg: { balance: 50, earned: 0, spent: 0 }
+    },
+    tasks: [],
+    coupons: [],
+    redemptions: []
+  }
 };

@@ -159,6 +159,8 @@ export class MemoryStore {
       draft.cloudPhotos = [];
       draft.wishes = defaults.wishes.slice(0, 1);
       draft.letters = defaults.letters;
+      draft.dailyQa = defaults.dailyQa;
+      draft.shop = defaults.shop;
     });
   }
 

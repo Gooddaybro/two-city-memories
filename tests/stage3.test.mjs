@@ -167,9 +167,14 @@ test('computeCloudSyncFingerprint detects changes accurately and skips no-op re-
 
   assert.equal(computeCloudSyncFingerprint(base), computeCloudSyncFingerprint(clone));
 
-  clone.couple.partners.beijing.role = '本地自定义备注';
-  // Unrelated local-only field does not trigger cloud fingerprint mismatch
+  clone.settings.lockOnOpen = !clone.settings.lockOnOpen;
+  // Local-only device preference does not trigger cloud fingerprint mismatch
   assert.equal(computeCloudSyncFingerprint(base), computeCloudSyncFingerprint(clone));
+
+  // M5.5: partner profile edits are now cloud-synced and update the fingerprint
+  clone.couple.partners.beijing.role = '云端同步新身份';
+  assert.notEqual(computeCloudSyncFingerprint(base), computeCloudSyncFingerprint(clone));
+  clone.couple.partners.beijing.role = base.couple.partners.beijing.role;
 
   // nextMeet is now cloud-synced and updates the fingerprint
   clone.nextMeet.city = '青岛';
