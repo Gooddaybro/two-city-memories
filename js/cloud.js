@@ -492,6 +492,99 @@ export class CloudBridge {
     return this.#request(`/wishes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
+  async uploadWishPhoto({ blob, mimeType = 'image/jpeg' }) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    const signed = await this.#request('/wishes/upload-url', {
+      method: 'POST',
+      body: JSON.stringify({ mimeType })
+    });
+    const uploadResp = await fetch(signed.uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': signed.contentType || mimeType || 'image/jpeg',
+        'x-upsert': 'false'
+      },
+      body: blob
+    });
+    if (!uploadResp.ok) {
+      throw new Error(`心愿打卡照片上传失败 (${uploadResp.status})`);
+    }
+    return { ok: true, id: signed.id, storagePath: signed.storagePath };
+  }
+
+  async pushTicketAdd(ticket) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/tickets', { method: 'POST', body: JSON.stringify(ticket) });
+  }
+
+  async pushTicketToggle(ticket) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/tickets/toggle', { method: 'POST', body: JSON.stringify(ticket) });
+  }
+
+  async pushTicketDelete(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/tickets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async pushProfileUpdate(profilePatch) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/settings/profile', { method: 'POST', body: JSON.stringify(profilePatch) });
+  }
+
+  async pushMilestoneAdd(milestone) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/milestones', { method: 'POST', body: JSON.stringify(milestone) });
+  }
+
+  async pushMilestoneDelete(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/milestones/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async submitDailyQaAnswer(answer) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
+    return this.#request('/daily-qa/answer', { method: 'POST', body: JSON.stringify({ answer }) });
+  }
+
+  async createShopTask(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/shop/tasks', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async completeShopTask(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
+    return this.#request('/shop/tasks/complete', { method: 'POST', body: JSON.stringify({ id }) });
+  }
+
+  async deleteShopTask(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/shop/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async createShopCoupon(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/shop/coupons', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async deleteShopCoupon(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/shop/coupons/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async redeemShopCoupon(couponId, note = '') {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    this.markActive();
+    return this.#request('/shop/redeem', { method: 'POST', body: JSON.stringify({ couponId, note }) });
+  }
+
+  async useShopRedemption(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/shop/redemptions/use', { method: 'POST', body: JSON.stringify({ id }) });
+  }
+
   async pushCapsuleCreate(capsule) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
     return this.#request('/capsules', { method: 'POST', body: JSON.stringify(capsule) });

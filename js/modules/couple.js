@@ -22,7 +22,10 @@ function renderAvatarHtml(partner) {
   `;
 }
 
-export function initCoupleModule(store, { cloud = null, onOpenMoodModal, onOpenClaimModal } = {}) {
+export function initCoupleModule(
+  store,
+  { cloud = null, requireIdentity = null, onOpenMoodModal, onOpenClaimModal } = {}
+) {
   const partnersContainer = document.getElementById('coupleProfilesGrid');
   const milestonesContainer = document.getElementById('milestonesTimeline');
 
@@ -218,10 +221,22 @@ export function initCoupleModule(store, { cloud = null, onOpenMoodModal, onOpenC
     const btn = e.target.closest('[data-delete-milestone]');
     if (!btn) return;
     const id = btn.getAttribute('data-delete-milestone');
-    store.update((draft) => {
-      draft.milestones = draft.milestones.filter((m) => m.id !== id);
-    });
-    showToast('已删除该条大事记');
+    const runDelete = async () => {
+      store.update((draft) => {
+        draft.milestones = draft.milestones.filter((m) => m.id !== id);
+      });
+      showToast('已删除该条大事记');
+      try {
+        await cloud?.pushMilestoneDelete(id);
+      } catch {
+        // Keep local optimistic deletion
+      }
+    };
+    if (cloud?.isCloudConfigured() && requireIdentity) {
+      requireIdentity(() => runDelete());
+    } else {
+      runDelete();
+    }
   });
 
   document.getElementById('openEditProfileBtn')?.addEventListener('click', () => openProfileModal('beijing'));
@@ -247,18 +262,48 @@ export function initCoupleModule(store, { cloud = null, onOpenMoodModal, onOpenC
       .filter(Boolean);
     const motto = (profileMottoInput?.value || '').trim();
 
-    store.update((draft) => {
-      const target = draft.couple.partners[partnerId];
-      if (name) target.name = name;
-      if (nickname) target.nickname = nickname;
-      if (role) target.role = role;
-      target.birthday = birthday;
-      if (tags.length) target.tags = tags;
-      if (motto) target.motto = motto;
-    });
+    const runSaveProfile = async () => {
+      store.update((draft) => {
+        const target = draft.couple.partners[partnerId];
+        if (name) target.name = name;
+        if (nickname) target.nickname = nickname;
+        if (role) target.role = role;
+        target.birthday = birthday;
+        if (tags.length) target.tags = tags;
+        if (motto) target.motto = motto;
+      });
+      closeProfileModal();
 
-    closeProfileModal();
-    showToast('双人档案已更新保存', 'success');
+      try {
+        const res = await cloud?.pushProfileUpdate({
+          partnerId,
+          name,
+          nickname,
+          role,
+          birthday,
+          tags,
+          motto
+        });
+        if (res && !res.localOnly) {
+          showToast(
+            res.birthdaySynced
+              ? '双人档案已云同步，生日提醒日已自动联动 ✨'
+              : '双人档案已双端云同步 ✨',
+            'success'
+          );
+        } else {
+          showToast('双人档案已更新保存', 'success');
+        }
+      } catch {
+        showToast('双人档案已保存到本机', 'success');
+      }
+    };
+
+    if (cloud?.isCloudConfigured() && requireIdentity) {
+      requireIdentity(() => runSaveProfile());
+    } else {
+      runSaveProfile();
+    }
   });
 
   document.getElementById('openAddMilestoneBtn')?.addEventListener('click', openMilestoneModal);
@@ -279,19 +324,36 @@ export function initCoupleModule(store, { cloud = null, onOpenMoodModal, onOpenC
       return;
     }
 
-    store.update((draft) => {
-      draft.milestones.push({
+    const runSaveMilestone = async () => {
+      const milestone = {
         id: `m_${Date.now()}`,
         date,
         city,
         title,
         note,
         tags: [city]
+      };
+      store.update((draft) => {
+        draft.milestones.push(milestone);
       });
-    });
+      closeMilestoneModal();
 
-    closeMilestoneModal();
-    showToast('已记录新的纪念日大事记', 'success');
+      try {
+        const res = await cloud?.pushMilestoneAdd(milestone);
+        showToast(
+          res && !res.localOnly ? '新纪念日大事记已双端云同步 ✨' : '已记录新的纪念日大事记',
+          'success'
+        );
+      } catch {
+        showToast('已记录到本机纪念日大事记', 'success');
+      }
+    };
+
+    if (cloud?.isCloudConfigured() && requireIdentity) {
+      requireIdentity(() => runSaveMilestone());
+    } else {
+      runSaveMilestone();
+    }
   });
 
   render();

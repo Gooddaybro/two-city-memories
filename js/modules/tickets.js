@@ -25,7 +25,7 @@ function buildVirtualQrSvg(seedText) {
   return `<svg viewBox="0 0 32 32" class="w-11 h-11 shrink-0 opacity-75" fill="currentColor" aria-hidden="true">${cells.join('')}</svg>`;
 }
 
-export function initTicketsModule(store) {
+export function initTicketsModule(store, { cloud = null, requireIdentity = null } = {}) {
   const container = document.getElementById('ticketsContainer');
   const countLabel = document.getElementById('ticketCountLabel');
   const modal = document.getElementById('addTicketModal');
@@ -182,21 +182,47 @@ export function initTicketsModule(store) {
     const toggleBtn = e.target.closest('[data-toggle-ticket]');
     if (toggleBtn) {
       const id = toggleBtn.getAttribute('data-toggle-ticket');
-      let becameChecked = false;
-      store.update((draft) => {
-        draft.tickets = draft.tickets.map((t) => {
-          if (t.id !== id) return t;
-          const nextStatus = t.status === '已检票' ? '待出票' : '已检票';
-          if (nextStatus === '已检票') becameChecked = true;
-          return { ...t, status: nextStatus };
+      const runToggle = async () => {
+        let becameChecked = false;
+        let toggledTicket = null;
+        store.update((draft) => {
+          draft.tickets = draft.tickets.map((t) => {
+            if (t.id !== id) return t;
+            const nextStatus = t.status === '已检票' ? '待出票' : '已检票';
+            if (nextStatus === '已检票') becameChecked = true;
+            toggledTicket = { ...t, status: nextStatus };
+            return toggledTicket;
+          });
         });
-      });
-      if (becameChecked) {
-        justStampedId = id;
-        render();
-        showToast('叮！车票已检票盖章，又点亮一段旅程', 'success');
+        if (becameChecked) {
+          justStampedId = id;
+          render();
+        }
+        let syncedCloud = false;
+        if (toggledTicket && cloud) {
+          try {
+            const res = await cloud.pushTicketToggle(toggledTicket);
+            syncedCloud = Boolean(res && !res.localOnly);
+          } catch {
+            // Keep optimistic update
+          }
+        }
+        if (becameChecked) {
+          showToast(
+            syncedCloud
+              ? '叮！车票已检票盖章，并向对方推送了奔赴提醒 🚄'
+              : '叮！车票已检票盖章，又点亮一段旅程',
+            'success'
+          );
+        } else {
+          showToast(syncedCloud ? '已同步切换为待出票状态' : '已切换为待出票状态');
+        }
+      };
+
+      if (cloud?.isCloudConfigured() && requireIdentity) {
+        requireIdentity(() => runToggle());
       } else {
-        showToast('已切换为待出票状态');
+        runToggle();
       }
       return;
     }
@@ -204,10 +230,23 @@ export function initTicketsModule(store) {
     const deleteBtn = e.target.closest('[data-delete-ticket]');
     if (deleteBtn) {
       const id = deleteBtn.getAttribute('data-delete-ticket');
-      store.update((draft) => {
-        draft.tickets = draft.tickets.filter((t) => t.id !== id);
-      });
-      showToast('已删除该张车票');
+      const runDelete = async () => {
+        store.update((draft) => {
+          draft.tickets = draft.tickets.filter((t) => t.id !== id);
+        });
+        showToast('已删除该张车票');
+        try {
+          await cloud?.pushTicketDelete(id);
+        } catch {
+          // Keep optimistic local deletion
+        }
+      };
+
+      if (cloud?.isCloudConfigured() && requireIdentity) {
+        requireIdentity(() => runDelete());
+      } else {
+        runDelete();
+      }
     }
   });
 
@@ -229,8 +268,8 @@ export function initTicketsModule(store) {
     const desc = (descInput?.value || '').trim() || '期待下一次见面。';
     const status = statusInput?.value === '已检票' ? '已检票' : '待出票';
 
-    store.update((draft) => {
-      draft.tickets.push({
+    const runSave = async () => {
+      const ticket = {
         id: `t${Date.now()}`,
         route,
         code,
@@ -241,11 +280,28 @@ export function initTicketsModule(store) {
         subtitle,
         desc,
         status
+      };
+      store.update((draft) => {
+        draft.tickets.push(ticket);
       });
-    });
+      closeModal();
 
-    closeModal();
-    showToast('新复兴号车票已加入足迹与地图', 'success');
+      try {
+        const res = await cloud?.pushTicketAdd(ticket);
+        showToast(
+          res && !res.localOnly ? '新复兴号车票已云端双端同步 🎫' : '新复兴号车票已加入足迹与地图',
+          'success'
+        );
+      } catch {
+        showToast('新复兴号车票已加入本机足迹与地图', 'success');
+      }
+    };
+
+    if (cloud?.isCloudConfigured() && requireIdentity) {
+      requireIdentity(() => runSave());
+    } else {
+      runSave();
+    }
   });
 
   render();

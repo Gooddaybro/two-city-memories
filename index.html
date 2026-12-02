@@ -1559,6 +1559,62 @@
     </div>
   </div>
 
+  <!-- MODAL: M5.5 WISH CHECK-IN CELEBRATION & PHOTO WALL (心愿带图打卡弹窗) -->
+  <div id="wishCheckinModal" class="fixed inset-0 z-[126] hidden bg-black/82 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 max-h-[90vh] flex flex-col" style="background: var(--modal-bg);">
+      <div class="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 shrink-0">
+        <div class="min-w-0">
+          <h3 class="font-serif text-base sm:text-lg font-bold text-[var(--text-primary)]">✨ 点亮双城心愿 · 打卡留念</h3>
+          <p id="wishCheckinTitle" class="text-xs text-[var(--accent-gold)] mt-1 leading-relaxed"></p>
+        </div>
+        <button id="closeWishCheckinBtn" type="button" aria-label="关闭心愿打卡" class="text-sm font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] px-1.5 py-1 shrink-0">✕</button>
+      </div>
+
+      <div class="space-y-4 overflow-y-auto pr-0.5 flex-1 min-h-0">
+        <div>
+          <label for="wishMemoryNoteInput" class="block text-[11px] font-mono text-[var(--text-muted)] mb-1">写一句完成感想（可选，最多 140 字）</label>
+          <textarea
+            id="wishMemoryNoteInput"
+            rows="2"
+            maxlength="140"
+            placeholder="例：海风很大，但和你站在一起看橘子海日落超幸福~"
+            class="app-input w-full rounded-xl px-3 py-2 text-xs leading-relaxed font-serif resize-none"
+          ></textarea>
+        </div>
+
+        <!-- Selected Photo Preview -->
+        <div id="wishCheckinPreviewWrap" class="hidden p-2.5 rounded-2xl bg-white/5 border border-[var(--border-color)] flex items-center gap-3">
+          <img id="wishCheckinPreviewImg" src="" alt="心愿打卡配图预览" class="w-16 h-16 rounded-xl object-cover border border-[var(--border-subtle)] shrink-0">
+          <div class="min-w-0 flex-1 space-y-1">
+            <div id="wishCheckinPreviewLabel" class="text-[11px] font-mono text-[var(--accent-gold)] truncate">已选打卡照</div>
+            <button type="button" id="wishClearPhotoBtn" class="text-[10px] font-mono text-rose-400 hover:underline">✕ 移除配图</button>
+          </div>
+        </div>
+
+        <!-- Upload new photo or pick from existing gallery -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-mono text-[var(--text-muted)]">贴一张合影做打卡封面（可选）</span>
+            <button
+              type="button"
+              id="wishUploadPhotoBtn"
+              class="px-2.5 py-1 rounded-lg text-[10px] font-mono border border-[var(--border-color)] text-[var(--accent-gold)] hover:bg-amber-500/10 transition"
+            >📷 现场选图上传</button>
+            <input type="file" id="wishUploadPhotoInput" accept="image/*" class="hidden">
+          </div>
+          <div id="wishPhotoPickerGrid" class="grid grid-cols-4 gap-2">
+            <!-- Populated by wishlist.js -->
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)] shrink-0">
+        <button type="button" id="cancelWishCheckinBtn" class="px-3.5 py-1.5 rounded-xl text-xs font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] transition">取消</button>
+        <button type="button" id="confirmWishCheckinBtn" class="px-4 py-1.5 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold hover:opacity-90 disabled:opacity-50 transition">✨ 确认点亮打卡</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="./js/modules/entrance.js?v=5"></script>
   <script type="module" src="./js/app.js?v=5"></script>
 </body>
