@@ -1,4 +1,4 @@
-const CACHE_NAME = 'two-city-memories-v6-daily-routine';
+const CACHE_NAME = 'two-city-memories-v6-daily-routine-r2';
 
 const CORE_ASSETS = [
   './',

@@ -486,6 +486,17 @@ alter table public.greeting_notes enable row level security;
 revoke all on table public.greeting_notes from anon, authenticated;
 grant all on table public.greeting_notes to service_role;
 
+-- pg_cron 专属内部鉴权哈希表（明文令牌仅存加密 Vault，此处仅存 SHA-256 哈希且锁定仅 service_role 可读）
+create table if not exists public.routine_cron_auth (
+  id text primary key,
+  token_hash text not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.routine_cron_auth enable row level security;
+revoke all on table public.routine_cron_auth from anon, authenticated;
+grant all on table public.routine_cron_auth to service_role;
+
 -- 可选（如需 5 分钟级更精准投递，可在 Supabase 启用 pg_cron + pg_net 后执行）：
 -- select cron.schedule(
 --   'two-city-scheduled-signals',

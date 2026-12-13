@@ -67,6 +67,27 @@ export class CloudBridge {
     return Boolean(this.getAgentBaseUrl());
   }
 
+  getRoutineBaseUrl() {
+    const apiBase = this.getApiBaseUrl();
+    if (!apiBase) return '';
+    return apiBase.replace(/\/two-city-api$/, '/two-city-routine');
+  }
+
+  async #requestRoutine(path, options = {}) {
+    const base = this.getRoutineBaseUrl();
+    if (!base) throw new Error('Routine API not configured');
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    if (this.identity?.token) {
+      headers.Authorization = `Bearer ${this.identity.token}`;
+    }
+    const resp = await fetch(`${base}${path}`, { ...options, headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || `日课同步失败 (${resp.status})`);
+    }
+    return data;
+  }
+
   getIdentity() {
     return this.identity;
   }
@@ -217,7 +238,13 @@ export class CloudBridge {
 
     this._syncPromise = (async () => {
       try {
-        const data = await this.#request('/sync', { method: 'GET' });
+        const [data, routineResp] = await Promise.all([
+          this.#request('/sync', { method: 'GET' }),
+          this.#requestRoutine('/sync', { method: 'GET' }).catch(() => null)
+        ]);
+        if (routineResp?.routine && typeof routineResp.routine === 'object') {
+          data.routine = routineResp.routine;
+        }
         if (data.refreshedToken && this.identity) {
           this.#saveIdentity({
             ...this.identity,
@@ -735,36 +762,36 @@ export class CloudBridge {
 
   async pushRoutineSchedule(payload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request('/routine/schedule', { method: 'POST', body: JSON.stringify(payload) });
+    return this.#requestRoutine('/routine/schedule', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   async pushRoutineTaskSave(payload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request('/routine/tasks', { method: 'POST', body: JSON.stringify(payload) });
+    return this.#requestRoutine('/routine/tasks', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   async pushRoutineTaskDelete(id) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request(`/routine/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return this.#requestRoutine(`/routine/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   async pushRoutineCheckin(payload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request('/routine/checkin', { method: 'POST', body: JSON.stringify(payload) });
+    return this.#requestRoutine('/routine/checkin', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   async pushRoutineNoteCreate(payload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request('/routine/notes', { method: 'POST', body: JSON.stringify(payload) });
+    return this.#requestRoutine('/routine/notes', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   async pushRoutineNoteDelete(id) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request(`/routine/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return this.#requestRoutine(`/routine/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   async pushRoutineTestPush(payload) {
     if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
-    return this.#request('/routine/test-push', { method: 'POST', body: JSON.stringify(payload) });
+    return this.#requestRoutine('/routine/test-push', { method: 'POST', body: JSON.stringify(payload) });
   }
 }

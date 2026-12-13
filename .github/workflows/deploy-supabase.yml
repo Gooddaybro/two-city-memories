@@ -49,3 +49,13 @@ jobs:
             --remote="$SUPABASE_PROJECT_REF" \
             --no-verify-jwt \
             --yes
+
+      - name: Deploy two-city-routine Edge Function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: |
+          npx --yes supabase@latest functions deploy two-city-routine \
+            --remote="$SUPABASE_PROJECT_REF" \
+            --no-verify-jwt \
+            --yes
