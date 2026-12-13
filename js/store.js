@@ -161,6 +161,7 @@ export class MemoryStore {
       draft.letters = defaults.letters;
       draft.dailyQa = defaults.dailyQa;
       draft.shop = defaults.shop;
+      draft.routine = defaults.routine;
     });
   }
 

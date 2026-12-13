@@ -412,5 +412,52 @@ export const DEFAULT_STATE = {
     tasks: [],
     coupons: [],
     redemptions: []
+  },
+  routine: {
+    schedules: {
+      beijing: {
+        partnerId: 'beijing',
+        morningEnabled: true,
+        morningTime: '09:00',
+        nightEnabled: true,
+        nightTime: '23:15',
+        includeWeather: true,
+        includeCheckinSummary: true,
+        nightSilent: false,
+        pauseUntil: null,
+        updatedAt: ''
+      },
+      lyg: {
+        partnerId: 'lyg',
+        morningEnabled: true,
+        morningTime: '10:00',
+        nightEnabled: true,
+        nightTime: '00:00',
+        includeWeather: true,
+        includeCheckinSummary: false,
+        nightSilent: false,
+        pauseUntil: null,
+        updatedAt: ''
+      }
+    },
+    tasks: {
+      beijing: [
+        { id: 'rt_bj_breakfast', partnerId: 'beijing', icon: '🥐', title: '按时吃早饭', sortOrder: 1, active: true },
+        { id: 'rt_bj_water', partnerId: 'beijing', icon: '💧', title: '喝够温水', sortOrder: 2, active: true },
+        { id: 'rt_bj_study', partnerId: 'beijing', icon: '📚', title: '完成今日科研/学习任务', sortOrder: 3, active: true },
+        { id: 'rt_bj_walk', partnerId: 'beijing', icon: '🏃', title: '离开工位活动/散步', sortOrder: 4, active: true },
+        { id: 'rt_bj_sleep', partnerId: 'beijing', icon: '🌙', title: '不熬夜按时睡觉', sortOrder: 5, active: true }
+      ],
+      lyg: [
+        { id: 'rt_lyg_breakfast', partnerId: 'lyg', icon: '🥐', title: '按时吃早饭', sortOrder: 1, active: true },
+        { id: 'rt_lyg_water', partnerId: 'lyg', icon: '💧', title: '喝够温水', sortOrder: 2, active: true },
+        { id: 'rt_lyg_study', partnerId: 'lyg', icon: '📚', title: '完成今日学习/课题任务', sortOrder: 3, active: true },
+        { id: 'rt_lyg_walk', partnerId: 'lyg', icon: '🏃', title: '出去活动/散散步', sortOrder: 4, active: true },
+        { id: 'rt_lyg_sleep', partnerId: 'lyg', icon: '🌙', title: '不熬夜按时睡觉', sortOrder: 5, active: true }
+      ]
+    },
+    logs: {},
+    myNotes: [],
+    incomingPendingCount: 0
   }
 };

@@ -48,6 +48,24 @@ import {
   sanitizeProfilePatch,
   sanitizeTicketPayload
 } from './m55.ts';
+import {
+  DEFAULT_SCHEDULES_DB,
+  DEFAULT_TASKS_DB,
+  buildDailyPushMessage,
+  fetchCityWeatherSafe,
+  getBeijingParts,
+  getRoutineDateStr,
+  isPausedOnDate,
+  isTimeInTriggerWindow,
+  normalizeHhmm,
+  selectPendingGreetingNote,
+  shiftYmd,
+  type CityWeatherSnapshot,
+  type DailySlot,
+  type GreetingNoteRow,
+  type PartnerId,
+  type RoutineScheduleRow
+} from './daily-engine.ts';
 
 const ALLOWED_ORIGINS = new Set([
   'https://gooddaybro.github.io',
@@ -80,6 +98,7 @@ interface AuthAttemptRecord {
 }
 
 const authFailures = new Map<string, AuthAttemptRecord>();
+const lastTestPushAt = new Map<string, number>();
 
 function getClientKey(req: Request): string {
   const forwarded = req.headers.get('x-forwarded-for') || '';
@@ -875,6 +894,294 @@ Deno.serve(async (req: Request) => {
       return jsonResp(result, 200, origin);
     }
 
+    // Unified 5-minute pg_cron tick: Daily Morning/Night Care + Scheduled Signals + 09:00 Special Days + Unlocked Capsules
+    if (req.method === 'POST' && route === '/cron/tick') {
+      if (!CRON_SECRET) {
+        return jsonResp({ error: '服务端尚未配置 CRON_SECRET 环境变量' }, 503, origin);
+      }
+      const headerSecret =
+        req.headers.get('X-Cron-Secret')?.trim() ||
+        (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      if (!headerSecret || !timingSafeEqualStr(headerSecret, CRON_SECRET)) {
+        return jsonResp({ error: 'Cron 密钥无效' }, 401, origin);
+      }
+
+      const body = await req.json().catch(() => ({}));
+      const now =
+        typeof body?.nowIso === 'string' && !Number.isNaN(Date.parse(body.nowIso))
+          ? new Date(body.nowIso)
+          : new Date();
+      const dryRun = Boolean(body?.dryRun);
+
+      const bj = getBeijingParts(now);
+      const routineDateStr = getRoutineDateStr(now);
+      const todayYmd = bj.ymd;
+
+      const [schedRows, pendingNoteRows, existingLogs] = await Promise.all([
+        dbFetch('routine_schedules?select=*').catch(() => []),
+        dbFetch('greeting_notes?sent_at=is.null&select=*&order=created_at.asc').catch(() => []),
+        dbFetch(
+          `reminder_logs?sent_date=in.(${encodeURIComponent(routineDateStr)},${encodeURIComponent(todayYmd)})&select=reminder_key`
+        ).catch(() => [])
+      ]);
+
+      const sentSet = new Set((existingLogs || []).map((r: Record<string, unknown>) => String(r.reminder_key)));
+      const scheduleMap: Record<PartnerId, RoutineScheduleRow> = {
+        beijing: { ...DEFAULT_SCHEDULES_DB.beijing },
+        lyg: { ...DEFAULT_SCHEDULES_DB.lyg }
+      };
+      for (const row of schedRows || []) {
+        const pid: PartnerId = row.partner_id === 'lyg' ? 'lyg' : 'beijing';
+        scheduleMap[pid] = {
+          partner_id: pid,
+          morning_enabled: row.morning_enabled !== false,
+          morning_time: normalizeHhmm(row.morning_time, scheduleMap[pid].morning_time),
+          night_enabled: row.night_enabled !== false,
+          night_time: normalizeHhmm(row.night_time, scheduleMap[pid].night_time),
+          include_weather: row.include_weather !== false,
+          include_checkin_summary: pid === 'lyg' ? false : Boolean(row.include_checkin_summary),
+          night_silent: Boolean(row.night_silent),
+          pause_until: row.pause_until ? String(row.pause_until) : null
+        };
+      }
+
+      const weatherCache: Partial<Record<PartnerId, CityWeatherSnapshot | null>> = {};
+      const items: Array<Record<string, unknown>> = [];
+      let sent = 0;
+      let skipped = 0;
+
+      // A. Daily Morning & Night Scheduled Care
+      for (const pid of ['beijing', 'lyg'] as PartnerId[]) {
+        const sched = scheduleMap[pid];
+        if (isPausedOnDate(sched.pause_until, routineDateStr)) {
+          continue;
+        }
+
+        const dueSlots: DailySlot[] = [];
+        if (sched.morning_enabled && isTimeInTriggerWindow(now, sched.morning_time, 10)) {
+          dueSlots.push('morning');
+        }
+        if (sched.night_enabled && isTimeInTriggerWindow(now, sched.night_time, 10)) {
+          dueSlots.push('night');
+        }
+
+        for (const slot of dueSlots) {
+          const dedupeKey = `${routineDateStr}:daily_${slot}:${pid}`;
+          if (sentSet.has(dedupeKey)) {
+            skipped += 1;
+            items.push({ key: dedupeKey, target: pid, slot, status: 'skipped_duplicate' });
+            continue;
+          }
+
+          let weather: CityWeatherSnapshot | null = null;
+          if (slot === 'morning' && sched.include_weather) {
+            if (!(pid in weatherCache)) {
+              weatherCache[pid] = await fetchCityWeatherSafe(pid);
+            }
+            weather = weatherCache[pid] ?? null;
+          }
+
+          let checkinSummary: { completed: number; total: number } | null = null;
+          if (pid === 'beijing' && slot === 'night' && sched.include_checkin_summary) {
+            const [rTaskRows, rLogRows] = await Promise.all([
+              dbFetch('routine_tasks?partner_id=eq.beijing&active=eq.true&select=id').catch(() => []),
+              dbFetch(`routine_logs?id=eq.${encodeURIComponent(`${routineDateStr}:beijing`)}&limit=1`).catch(() => [])
+            ]);
+            const activeIds = new Set(
+              (Array.isArray(rTaskRows) && rTaskRows.length ? rTaskRows : DEFAULT_TASKS_DB.beijing).map(
+                (r: Record<string, unknown>) => String(r.id)
+              )
+            );
+            const completedMap = (rLogRows?.[0]?.completed_map || {}) as Record<string, unknown>;
+            let completed = 0;
+            for (const tid of Object.keys(completedMap)) {
+              if (activeIds.has(tid) && completedMap[tid]) completed += 1;
+            }
+            checkinSummary = { completed, total: activeIds.size };
+          }
+
+          const customNote = selectPendingGreetingNote(
+            (pendingNoteRows || []) as GreetingNoteRow[],
+            pid,
+            slot,
+            routineDateStr
+          );
+
+          const msg = buildDailyPushMessage({
+            partnerId: pid,
+            slot,
+            routineDateStr,
+            weather,
+            includeWeather: sched.include_weather,
+            checkinSummary,
+            includeCheckinSummary: pid === 'beijing' ? sched.include_checkin_summary : false,
+            customNote,
+            nightSilent: sched.night_silent
+          });
+
+          if (dryRun) {
+            items.push({
+              key: msg.key,
+              target: msg.target,
+              slot,
+              title: msg.title,
+              body: msg.body,
+              sound: msg.sound,
+              level: msg.level,
+              isWeekend: msg.isWeekend,
+              usedCustomNoteId: msg.usedCustomNoteId,
+              status: 'dry_run'
+            });
+            continue;
+          }
+
+          const fromPartner: PartnerId = pid === 'beijing' ? 'lyg' : 'beijing';
+          const pushRes = await pushBarkToTarget(msg.target, msg.title, msg.body, {
+            sender: fromPartner,
+            urgency: msg.level === 'passive' ? 'quiet' : 'normal',
+            sound: msg.sound,
+            group: '双城日课',
+            urlPath: '#daily'
+          });
+
+          if (pushRes.sent) {
+            sent += 1;
+            sentSet.add(msg.key);
+            await dbFetch('reminder_logs?on_conflict=reminder_key', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates' },
+              body: JSON.stringify({
+                reminder_key: msg.key,
+                sent_date: routineDateStr,
+                reminder_type: msg.type,
+                target_partner: msg.target,
+                title: msg.title
+              })
+            }).catch(() => null);
+
+            if (msg.usedCustomNoteId) {
+              await dbFetch(`greeting_notes?id=eq.${encodeURIComponent(msg.usedCustomNoteId)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ sent_at: now.toISOString() })
+              }).catch(() => null);
+            }
+          }
+          items.push({ key: msg.key, target: msg.target, slot, title: msg.title, push: pushRes });
+        }
+      }
+
+      // B. Deliver due scheduled signal notes (5-min precision alongside GitHub Actions fallback)
+      const scheduledSignalsResult = dryRun ? { dryRun: true } : await flushDueScheduledSignals().catch(() => null);
+
+      // C. Special Day Reminders (Anniversary / Birthdays / Next Meet) at 09:00 Beijing window
+      if (isTimeInTriggerWindow(now, '09:00', 10)) {
+        const settingsRows = await dbFetch('couple_settings?id=eq.default&limit=1').catch(() => []);
+        const cfg = settingsRows?.[0] || {};
+        const birthdays = {
+          beijing: String(cfg.beijing_birthday || '07-31'),
+          lyg: String(cfg.lyg_birthday || '04-09')
+        };
+        const nextMeet = cfg.next_meet_date
+          ? { date: String(cfg.next_meet_date), city: String(cfg.next_meet_city || '下一站') }
+          : { date: '2026-12-25', city: '淄博 / 待定' };
+
+        const specialTasks = computeDueReminders({ todayStr: todayYmd, birthdays, nextMeet });
+        for (const task of specialTasks) {
+          if (sentSet.has(task.key)) {
+            skipped += 1;
+            continue;
+          }
+          if (dryRun) {
+            items.push({ key: task.key, target: task.target, title: task.title, body: task.body, status: 'dry_run' });
+            continue;
+          }
+          const pushRes = await pushBarkToTarget(task.target, task.title, task.body, {
+            sound: task.sound,
+            group: '双城纪念日',
+            urlPath: '#hero'
+          });
+          if (pushRes.sent) {
+            sent += 1;
+            sentSet.add(task.key);
+            await dbFetch('reminder_logs?on_conflict=reminder_key', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates' },
+              body: JSON.stringify({
+                reminder_key: task.key,
+                sent_date: todayYmd,
+                reminder_type: task.type,
+                target_partner: task.target,
+                title: task.title
+              })
+            }).catch(() => null);
+          }
+          items.push({ key: task.key, target: task.target, title: task.title, push: pushRes });
+        }
+      }
+
+      // D. Newly-Unlocked Time Capsules Auto-Notification (within last 24h & unopened)
+      const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+      const capsuleRows = await dbFetch(
+        `capsule_letters?opened_at=is.null&unlock_at=lte.${encodeURIComponent(now.toISOString())}&unlock_at=gte.${encodeURIComponent(since24h)}&select=id,from_partner,to_partner,title,teaser_hint,unlock_at&limit=10`
+      ).catch(() => []);
+
+      for (const cap of capsuleRows || []) {
+        const toPartner: PartnerId = cap.to_partner === 'lyg' ? 'lyg' : 'beijing';
+        const fromPartner: PartnerId = cap.from_partner === 'lyg' ? 'lyg' : 'beijing';
+        const fromMeta = PARTNER_NAMES[fromPartner];
+        const capKey = `capsule_unlock:${cap.id}:${toPartner}`;
+        const existingCapLog = await dbFetch(
+          `reminder_logs?reminder_key=eq.${encodeURIComponent(capKey)}&select=reminder_key&limit=1`
+        ).catch(() => []);
+        if (existingCapLog?.length) {
+          skipped += 1;
+          continue;
+        }
+        const capTitle = `🔥 ${fromMeta.emoji} ${fromMeta.nick}寄给你的时光胶囊可以拆封啦！`;
+        const capBody = `《${String(cap.title || '一封时光胶囊')}》已到解锁时刻，快点开火漆印读一读吧 💌`;
+        if (dryRun) {
+          items.push({ key: capKey, target: toPartner, title: capTitle, body: capBody, status: 'dry_run' });
+          continue;
+        }
+        const pushRes = await pushBarkToTarget(toPartner, capTitle, capBody, {
+          sender: fromPartner,
+          sound: 'bell',
+          group: '双城秘密基地',
+          urlPath: '#letters'
+        });
+        if (pushRes.sent) {
+          sent += 1;
+          await dbFetch('reminder_logs?on_conflict=reminder_key', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates' },
+            body: JSON.stringify({
+              reminder_key: capKey,
+              sent_date: todayYmd,
+              reminder_type: 'capsule_unlock',
+              target_partner: toPartner,
+              title: capTitle
+            })
+          }).catch(() => null);
+        }
+        items.push({ key: capKey, target: toPartner, title: capTitle, push: pushRes });
+      }
+
+      return jsonResp(
+        {
+          ok: true,
+          nowBeijing: `${bj.ymd} ${bj.hhmm}`,
+          routineDate: routineDateStr,
+          dryRun,
+          sent,
+          skipped,
+          scheduledSignals: scheduledSignalsResult,
+          items
+        },
+        200,
+        origin
+      );
+    }
+
     // M5.4 Dedicated iOS Shortcuts quick-send endpoint (least-privilege shortcut token OR web HMAC token)
     if (req.method === 'POST' && route === '/signals/quick') {
       const clientKey = getClientKey(req);
@@ -1131,6 +1438,8 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === 'GET' && route === '/sync') {
       const weekCutoffIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const currentRoutineDate = getRoutineDateStr(new Date());
+      const sinceRoutineDate = shiftYmd(currentRoutineDate, -14);
       const [
         moodRows,
         wishRows,
@@ -1147,7 +1456,12 @@ Deno.serve(async (req: Request) => {
         dailyQaRows,
         taskRows,
         couponRows,
-        redemptionRows
+        redemptionRows,
+        routineSchedRows,
+        routineTaskRows,
+        routineLogRows,
+        myNoteRows,
+        incomingNoteRows
       ] = await Promise.all([
         dbFetch('couple_moods?select=*'),
         dbFetch('wishes_sync?select=*&order=pinned.desc,updated_at.asc'),
@@ -1171,7 +1485,12 @@ Deno.serve(async (req: Request) => {
         dbFetch('daily_qa_entries?select=*&order=date_key.desc&limit=60').catch(() => null),
         dbFetch('couple_tasks?select=*&status=neq.cancelled&order=created_at.desc&limit=60').catch(() => null),
         dbFetch('couple_coupons?select=*&active=eq.true&order=cost.asc,created_at.asc').catch(() => null),
-        dbFetch('couple_redemptions?select=*&order=created_at.desc&limit=60').catch(() => null)
+        dbFetch('couple_redemptions?select=*&order=created_at.desc&limit=60').catch(() => null),
+        dbFetch('routine_schedules?select=*').catch(() => []),
+        dbFetch('routine_tasks?active=eq.true&select=*&order=sort_order.asc,created_at.asc').catch(() => []),
+        dbFetch(`routine_logs?routine_date=gte.${encodeURIComponent(sinceRoutineDate)}&select=*`).catch(() => []),
+        dbFetch(`greeting_notes?from_partner=eq.${partner}&select=*&order=created_at.desc&limit=30`).catch(() => []),
+        dbFetch(`greeting_notes?to_partner=eq.${partner}&sent_at=is.null&select=id`).catch(() => [])
       ]);
 
       const nowMs = Date.now();
@@ -1373,6 +1692,115 @@ Deno.serve(async (req: Request) => {
         };
       }
 
+      const routineSchedules = {
+        beijing: {
+          partnerId: 'beijing',
+          morningEnabled: DEFAULT_SCHEDULES_DB.beijing.morning_enabled,
+          morningTime: DEFAULT_SCHEDULES_DB.beijing.morning_time,
+          nightEnabled: DEFAULT_SCHEDULES_DB.beijing.night_enabled,
+          nightTime: DEFAULT_SCHEDULES_DB.beijing.night_time,
+          includeWeather: DEFAULT_SCHEDULES_DB.beijing.include_weather,
+          includeCheckinSummary: DEFAULT_SCHEDULES_DB.beijing.include_checkin_summary,
+          nightSilent: DEFAULT_SCHEDULES_DB.beijing.night_silent,
+          pauseUntil: null as string | null,
+          updatedAt: ''
+        },
+        lyg: {
+          partnerId: 'lyg',
+          morningEnabled: DEFAULT_SCHEDULES_DB.lyg.morning_enabled,
+          morningTime: DEFAULT_SCHEDULES_DB.lyg.morning_time,
+          nightEnabled: DEFAULT_SCHEDULES_DB.lyg.night_enabled,
+          nightTime: DEFAULT_SCHEDULES_DB.lyg.night_time,
+          includeWeather: DEFAULT_SCHEDULES_DB.lyg.include_weather,
+          includeCheckinSummary: false,
+          nightSilent: DEFAULT_SCHEDULES_DB.lyg.night_silent,
+          pauseUntil: null as string | null,
+          updatedAt: ''
+        }
+      };
+      for (const row of routineSchedRows || []) {
+        const pid: PartnerId = row.partner_id === 'lyg' ? 'lyg' : 'beijing';
+        routineSchedules[pid] = {
+          partnerId: pid,
+          morningEnabled: row.morning_enabled !== false,
+          morningTime: normalizeHhmm(row.morning_time, routineSchedules[pid].morningTime),
+          nightEnabled: row.night_enabled !== false,
+          nightTime: normalizeHhmm(row.night_time, routineSchedules[pid].nightTime),
+          includeWeather: row.include_weather !== false,
+          includeCheckinSummary: pid === 'lyg' ? false : Boolean(row.include_checkin_summary),
+          nightSilent: Boolean(row.night_silent),
+          pauseUntil: row.pause_until ? String(row.pause_until) : null,
+          updatedAt: String(row.updated_at || '')
+        };
+      }
+
+      const routineTasksByPartner: Record<PartnerId, Array<Record<string, unknown>>> = { beijing: [], lyg: [] };
+      for (const row of routineTaskRows || []) {
+        const pid: PartnerId = row.partner_id === 'lyg' ? 'lyg' : 'beijing';
+        routineTasksByPartner[pid].push({
+          id: String(row.id),
+          partnerId: pid,
+          icon: String(row.icon || '✅'),
+          title: String(row.title || ''),
+          sortOrder: Number(row.sort_order ?? 0),
+          active: row.active !== false
+        });
+      }
+      if (!routineTasksByPartner.beijing.length) {
+        routineTasksByPartner.beijing = DEFAULT_TASKS_DB.beijing.map((t) => ({
+          id: t.id,
+          partnerId: t.partner_id,
+          icon: t.icon,
+          title: t.title,
+          sortOrder: t.sort_order,
+          active: t.active
+        }));
+      }
+      if (!routineTasksByPartner.lyg.length) {
+        routineTasksByPartner.lyg = DEFAULT_TASKS_DB.lyg.map((t) => ({
+          id: t.id,
+          partnerId: t.partner_id,
+          icon: t.icon,
+          title: t.title,
+          sortOrder: t.sort_order,
+          active: t.active
+        }));
+      }
+
+      const routineLogsMap: Record<string, unknown> = {};
+      for (const row of routineLogRows || []) {
+        const pid: PartnerId = row.partner_id === 'lyg' ? 'lyg' : 'beijing';
+        const rDate = String(row.routine_date || '');
+        if (!rDate) continue;
+        routineLogsMap[`${rDate}:${pid}`] = {
+          routineDate: rDate,
+          partnerId: pid,
+          completedMap: row.completed_map && typeof row.completed_map === 'object' ? row.completed_map : {},
+          dailyFocus: String(row.daily_focus || ''),
+          updatedAt: String(row.updated_at || '')
+        };
+      }
+
+      const myRoutineNotes = (myNoteRows || []).map((row: Record<string, unknown>) => ({
+        id: String(row.id),
+        fromPartner: row.from_partner === 'lyg' ? 'lyg' : 'beijing',
+        toPartner: row.to_partner === 'lyg' ? 'lyg' : 'beijing',
+        slot: row.slot === 'night' ? 'night' : 'morning',
+        content: String(row.content || ''),
+        targetDate: row.target_date ? String(row.target_date) : null,
+        sentAt: row.sent_at ? String(row.sent_at) : null,
+        createdAt: String(row.created_at || '')
+      }));
+
+      const routine = {
+        routineDate: currentRoutineDate,
+        schedules: routineSchedules,
+        tasks: routineTasksByPartner,
+        logs: routineLogsMap,
+        myNotes: myRoutineNotes,
+        incomingPendingCount: Array.isArray(incomingNoteRows) ? incomingNoteRows.length : 0
+      };
+
       const refreshedToken = auth.shouldRefresh ? await createToken(partner) : undefined;
       return jsonResp(
         {
@@ -1393,7 +1821,8 @@ Deno.serve(async (req: Request) => {
           letters,
           cloudPhotos,
           dailyQa,
-          shop
+          shop,
+          routine
         },
         200,
         origin
@@ -3114,6 +3543,276 @@ Deno.serve(async (req: Request) => {
       );
 
       return jsonResp({ ok: true, id: String(row.id), usedAt: nowIso }, 200, origin);
+    }
+
+    // =========================================================================
+    // SECTION 09: DAILY ROUTINE, CHECK-INS, SCHEDULE CONFIG & GREETING NOTES
+    // =========================================================================
+
+    if (req.method === 'POST' && route === '/routine/schedule') {
+      const body = await req.json().catch(() => ({}));
+      const targetPartner: PartnerId = body?.partnerId === 'lyg' ? 'lyg' : 'beijing';
+      const fallback = DEFAULT_SCHEDULES_DB[targetPartner];
+      const pauseRaw = typeof body?.pauseUntil === 'string' ? body.pauseUntil.trim() : '';
+      const cleanPause = /^\d{4}-\d{2}-\d{2}$/.test(pauseRaw) ? pauseRaw : null;
+
+      const row = {
+        partner_id: targetPartner,
+        morning_enabled: body?.morningEnabled === undefined ? fallback.morning_enabled : Boolean(body.morningEnabled),
+        morning_time: normalizeHhmm(body?.morningTime, fallback.morning_time),
+        night_enabled: body?.nightEnabled === undefined ? fallback.night_enabled : Boolean(body.nightEnabled),
+        night_time: normalizeHhmm(body?.nightTime, fallback.night_time),
+        include_weather: body?.includeWeather === undefined ? fallback.include_weather : Boolean(body.includeWeather),
+        include_checkin_summary:
+          targetPartner === 'lyg'
+            ? false
+            : body?.includeCheckinSummary === undefined
+              ? fallback.include_checkin_summary
+              : Boolean(body.includeCheckinSummary),
+        night_silent: Boolean(body?.nightSilent),
+        pause_until: cleanPause,
+        updated_at: new Date().toISOString()
+      };
+
+      await dbFetch('routine_schedules?on_conflict=partner_id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify(row)
+      });
+
+      if (body?.applyPauseBoth) {
+        const otherPartner: PartnerId = targetPartner === 'beijing' ? 'lyg' : 'beijing';
+        await dbFetch(`routine_schedules?partner_id=eq.${otherPartner}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ pause_until: cleanPause, updated_at: new Date().toISOString() })
+        }).catch(() => null);
+      }
+
+      return jsonResp(
+        {
+          ok: true,
+          schedule: {
+            partnerId: row.partner_id,
+            morningEnabled: row.morning_enabled,
+            morningTime: row.morning_time,
+            nightEnabled: row.night_enabled,
+            nightTime: row.night_time,
+            includeWeather: row.include_weather,
+            includeCheckinSummary: row.include_checkin_summary,
+            nightSilent: row.night_silent,
+            pauseUntil: row.pause_until,
+            updatedAt: row.updated_at
+          }
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/routine/tasks') {
+      const body = await req.json().catch(() => ({}));
+      const title = String(body?.title || '').trim().slice(0, 32);
+      if (!title) {
+        return jsonResp({ error: '请输入打卡项名称' }, 400, origin);
+      }
+      const existing = await dbFetch(`routine_tasks?partner_id=eq.${partner}&active=eq.true&select=id,sort_order`).catch(
+        () => []
+      );
+      const id = String(body?.id || `rt_${partner}_${Date.now()}`).trim().slice(0, 48);
+      const isUpdate = Array.isArray(existing) && existing.some((r: Record<string, unknown>) => String(r.id) === id);
+      if (!isUpdate && Array.isArray(existing) && existing.length >= 8) {
+        return jsonResp({ error: '每人最多保留 8 项实用打卡，先精简一项吧~' }, 400, origin);
+      }
+      const maxOrder = (existing || []).reduce(
+        (acc: number, r: Record<string, unknown>) => Math.max(acc, Number(r.sort_order ?? 0)),
+        0
+      );
+      const row = {
+        id,
+        partner_id: partner,
+        icon: String(body?.icon || '✅').trim().slice(0, 8) || '✅',
+        title,
+        sort_order: Number.isFinite(Number(body?.sortOrder)) ? Number(body.sortOrder) : maxOrder + 1,
+        active: true
+      };
+
+      await dbFetch('routine_tasks?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify(row)
+      });
+
+      return jsonResp(
+        {
+          ok: true,
+          task: {
+            id: row.id,
+            partnerId: row.partner_id,
+            icon: row.icon,
+            title: row.title,
+            sortOrder: row.sort_order,
+            active: true
+          }
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/routine/tasks/')) {
+      const id = decodeURIComponent(route.replace('/routine/tasks/', ''));
+      await dbFetch(`routine_tasks?id=eq.${encodeURIComponent(id)}&partner_id=eq.${partner}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: false })
+      });
+      return jsonResp({ ok: true, id }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/routine/checkin') {
+      const body = await req.json().catch(() => ({}));
+      const routineDate =
+        typeof body?.routineDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.routineDate.trim())
+          ? body.routineDate.trim()
+          : getRoutineDateStr(new Date());
+      const rawMap = body?.completedMap && typeof body.completedMap === 'object' ? body.completedMap : {};
+      const completedMap: Record<string, string | boolean> = {};
+      for (const [k, v] of Object.entries(rawMap)) {
+        if (v) completedMap[String(k).slice(0, 48)] = typeof v === 'string' ? v.slice(0, 16) : true;
+      }
+      const dailyFocus = String(body?.dailyFocus ?? '').trim().slice(0, 60);
+      const logId = `${routineDate}:${partner}`;
+
+      const row = {
+        id: logId,
+        routine_date: routineDate,
+        partner_id: partner,
+        completed_map: completedMap,
+        daily_focus: dailyFocus,
+        updated_at: new Date().toISOString()
+      };
+
+      await dbFetch('routine_logs?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates' },
+        body: JSON.stringify(row)
+      });
+
+      return jsonResp(
+        {
+          ok: true,
+          log: {
+            routineDate,
+            partnerId: partner,
+            completedMap,
+            dailyFocus,
+            updatedAt: row.updated_at
+          }
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'POST' && route === '/routine/notes') {
+      const body = await req.json().catch(() => ({}));
+      const content = String(body?.content || '').trim().slice(0, 160);
+      if (!content) {
+        return jsonResp({ error: '写一句话再放进纸条罐吧~' }, 400, origin);
+      }
+      const slot: DailySlot = body?.slot === 'night' ? 'night' : 'morning';
+      const targetRaw = typeof body?.targetDate === 'string' ? body.targetDate.trim() : '';
+      const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(targetRaw) ? targetRaw : null;
+      const toPartner: PartnerId = partner === 'beijing' ? 'lyg' : 'beijing';
+      const id = String(body?.id || `gn_${Date.now()}`).trim().slice(0, 48);
+
+      const row = {
+        id,
+        from_partner: partner,
+        to_partner: toPartner,
+        slot,
+        content,
+        target_date: targetDate,
+        sent_at: null,
+        created_at: new Date().toISOString()
+      };
+
+      await dbFetch('greeting_notes', {
+        method: 'POST',
+        body: JSON.stringify(row)
+      });
+
+      return jsonResp(
+        {
+          ok: true,
+          note: {
+            id: row.id,
+            fromPartner: row.from_partner,
+            toPartner: row.to_partner,
+            slot: row.slot,
+            content: row.content,
+            targetDate: row.target_date,
+            sentAt: null,
+            createdAt: row.created_at
+          }
+        },
+        200,
+        origin
+      );
+    }
+
+    if (req.method === 'DELETE' && route.startsWith('/routine/notes/')) {
+      const id = decodeURIComponent(route.replace('/routine/notes/', ''));
+      await dbFetch(`greeting_notes?id=eq.${encodeURIComponent(id)}&from_partner=eq.${partner}&sent_at=is.null`, {
+        method: 'DELETE'
+      });
+      return jsonResp({ ok: true, id }, 200, origin);
+    }
+
+    if (req.method === 'POST' && route === '/routine/test-push') {
+      const nowMs = Date.now();
+      const prev = lastTestPushAt.get(partner) || 0;
+      if (nowMs - prev < 10_000) {
+        return jsonResp({ error: '试推太快啦，间隔 10 秒再点~' }, 429, origin);
+      }
+      lastTestPushAt.set(partner, nowMs);
+
+      const body = await req.json().catch(() => ({}));
+      const slot: DailySlot = body?.slot === 'night' ? 'night' : 'morning';
+      const previewFor: PartnerId = body?.previewFor === 'lyg' ? 'lyg' : body?.previewFor === 'beijing' ? 'beijing' : partner;
+      const routineDateStr =
+        typeof body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())
+          ? body.date.trim()
+          : getRoutineDateStr(new Date());
+
+      const schedRows = await dbFetch(`routine_schedules?partner_id=eq.${previewFor}&limit=1`).catch(() => []);
+      const row = schedRows?.[0];
+      const includeWeather = row ? row.include_weather !== false : true;
+      const includeCheckinSummary = previewFor === 'lyg' ? false : row ? Boolean(row.include_checkin_summary) : true;
+      const nightSilent = Boolean(row?.night_silent);
+
+      const weather = slot === 'morning' && includeWeather ? await fetchCityWeatherSafe(previewFor) : null;
+      const msg = buildDailyPushMessage({
+        partnerId: previewFor,
+        slot,
+        routineDateStr,
+        weather,
+        includeWeather,
+        checkinSummary: previewFor === 'beijing' ? { completed: 3, total: 5 } : null,
+        includeCheckinSummary,
+        customNote: null,
+        nightSilent
+      });
+
+      const avatarSender: PartnerId = previewFor === 'lyg' ? 'beijing' : 'lyg';
+      const push = await pushBarkToTarget(partner, `[试推] ${msg.title}`, msg.body, {
+        sender: avatarSender,
+        urgency: msg.level === 'passive' ? 'quiet' : 'normal',
+        sound: msg.sound,
+        group: '双城日课',
+        urlPath: '#daily'
+      });
+
+      return jsonResp({ ok: true, preview: msg, push }, 200, origin);
     }
 
     return jsonResp({ error: 'Not Found' }, 404, origin);

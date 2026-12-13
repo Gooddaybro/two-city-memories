@@ -127,6 +127,7 @@
         <a href="#checklist" class="whitespace-nowrap hover:text-[var(--accent-gold)] transition">06. 心愿</a>
         <a href="#daily-play" class="whitespace-nowrap hover:text-[var(--accent-gold)] transition">07. 互动</a>
         <a href="#letters" class="whitespace-nowrap hover:text-[var(--accent-gold)] transition">08. 来信</a>
+        <a href="#daily" class="whitespace-nowrap hover:text-[var(--accent-gold)] transition">09. 日课</a>
       </nav>
 
       <!-- Utility Actions -->
@@ -367,6 +368,11 @@
             <!-- Populated by signals.js -->
           </div>
         </div>
+      </div>
+
+      <!-- COMPACT DAILY ROUTINE QUICK JUMP STRIP -->
+      <div id="heroDailyQuickSummary" class="w-full max-w-2xl mx-auto mb-9 glass-card rounded-2xl px-4 py-3 text-left">
+        <!-- Populated by daily.js -->
       </div>
 
       <!-- Geographic Coordinates & Route Banner -->
@@ -740,6 +746,42 @@
 
     </section>
 
+    <!-- SECTION 09: DUAL-CITY DAILY ROUTINE & SCHEDULED CARE -->
+    <section id="daily" class="reveal-section max-w-5xl mx-auto px-4 py-16 sm:py-20 border-t border-[var(--border-subtle)] space-y-8">
+
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <span class="text-xs font-mono tracking-widest text-[var(--accent-gold)] uppercase block mb-1">// Daily Routine &amp; Scheduled Care</span>
+          <h2 class="font-serif text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">双城日课 · 早晚安与自律打卡</h2>
+          <p class="text-xs text-[var(--text-secondary)] mt-1">工作日与周末自动切换口吻 · 手机随时开关、调时间、写早晚安纸条。</p>
+        </div>
+        <div class="flex items-center flex-wrap gap-2">
+          <button id="openDailyScheduleBtn" type="button" class="touch-target px-4 py-2 rounded-full text-xs font-mono border border-[var(--border-color)] bg-amber-500/10 hover:bg-amber-500/20 text-[var(--accent-gold)] transition">
+            ⚙️ 定时设置
+          </button>
+          <button id="openDailyNoteBtn" type="button" class="touch-target px-4 py-2 rounded-full text-xs font-mono border border-[var(--border-subtle)] bg-white/5 hover:bg-white/10 text-[var(--text-primary)] transition">
+            💌 写早晚安纸条
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Schedule Summary Bar -->
+      <div id="dailyScheduleSummaryBar">
+        <!-- Rendered by daily.js -->
+      </div>
+
+      <!-- Dual Self-Discipline Check-in Cards -->
+      <div id="dailyCheckinGrid" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- Rendered by daily.js -->
+      </div>
+
+      <!-- Personal Morning / Night Greeting Notes Jar -->
+      <div id="dailyNotesJarContainer">
+        <!-- Rendered by daily.js -->
+      </div>
+
+    </section>
+
   </main>
 
   <!-- FOOTER -->
@@ -816,9 +858,9 @@
         <span>首页</span>
         <span class="mobile-nav-dot"></span>
       </a>
-      <a href="#route-map" data-section="route-map" class="mobile-nav-item flex flex-col items-center justify-center py-1 gap-0.5 text-[10px] font-mono">
-        <span class="text-sm leading-none">🗺</span>
-        <span>版图</span>
+      <a href="#daily" data-section="daily" class="mobile-nav-item flex flex-col items-center justify-center py-1 gap-0.5 text-[10px] font-mono">
+        <span class="text-sm leading-none">⏰</span>
+        <span>日课</span>
         <span class="mobile-nav-dot"></span>
       </a>
       <a href="#footprints" data-section="footprints" class="mobile-nav-item flex flex-col items-center justify-center py-1 gap-0.5 text-[10px] font-mono">
@@ -1631,7 +1673,156 @@
     </div>
   </div>
 
+  <!-- DAILY ROUTINE SCHEDULE SETTINGS MODAL -->
+  <div id="dailyScheduleModal" class="fixed inset-0 z-[125] hidden bg-black/82 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 rounded-3xl space-y-4" style="background: var(--modal-bg);">
+      <div class="flex justify-between items-center border-b border-[var(--border-subtle)] pb-3">
+        <div>
+          <h3 class="font-serif text-lg font-bold text-[var(--text-primary)]">⚙️ 双城早晚安定时设置</h3>
+          <p class="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">Supabase 后端每 5 分钟精准调度 · 修改后立即生效</p>
+        </div>
+        <button id="closeDailyScheduleBtn" type="button" class="touch-target text-[var(--text-muted)] hover:text-[var(--text-primary)] font-mono">✕</button>
+      </div>
+
+      <!-- Partner Switcher -->
+      <div class="flex items-center gap-2">
+        <button id="schedTabBeijing" type="button" class="flex-1 py-2 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold transition">🐶 许金阳（小狗）</button>
+        <button id="schedTabLyg" type="button" class="flex-1 py-2 rounded-xl text-xs font-mono bg-white/5 text-[var(--text-secondary)] hover:bg-white/10 transition">🐷 渐姝君（小猪）</button>
+      </div>
+
+      <div class="space-y-3.5 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="p-3.5 rounded-2xl bg-white/[0.03] border border-[var(--border-subtle)] space-y-2.5">
+            <label class="flex items-center justify-between cursor-pointer select-none">
+              <span class="font-serif font-bold text-sm text-[var(--text-primary)]">🌅 早安提醒</span>
+              <input type="checkbox" id="schedMorningEnabled" class="accent-amber-400 w-4 h-4">
+            </label>
+            <select id="schedMorningTime" class="app-input w-full rounded-xl px-3 py-2 font-mono"></select>
+          </div>
+
+          <div class="p-3.5 rounded-2xl bg-white/[0.03] border border-[var(--border-subtle)] space-y-2.5">
+            <label class="flex items-center justify-between cursor-pointer select-none">
+              <span class="font-serif font-bold text-sm text-[var(--text-primary)]">🌙 晚安提醒</span>
+              <input type="checkbox" id="schedNightEnabled" class="accent-amber-400 w-4 h-4">
+            </label>
+            <select id="schedNightTime" class="app-input w-full rounded-xl px-3 py-2 font-mono"></select>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-white/[0.03] border border-[var(--border-subtle)] space-y-2.5">
+          <label class="flex items-center gap-2.5 cursor-pointer select-none text-[var(--text-secondary)]">
+            <input type="checkbox" id="schedIncludeWeather" class="accent-amber-400">
+            <span>早安附带所在城市实时天气小叮嘱</span>
+          </label>
+          <label id="schedIncludeCheckinWrap" class="flex items-center gap-2.5 cursor-pointer select-none text-[var(--text-secondary)]">
+            <input type="checkbox" id="schedIncludeCheckin" class="accent-amber-400">
+            <span>早晚安附带今日实用自律打卡提示 / 完成小结</span>
+          </label>
+          <p id="schedLygNotice" class="hidden text-[11px] text-[var(--accent-gold)] leading-relaxed bg-amber-500/10 border border-[var(--border-color)] rounded-xl px-3 py-2">
+            ✨ 给小猪的推送保持纯粹的小狗专属仪式感（绝不播报自律打卡数量），且周六日自动切换休闲口吻。
+          </p>
+          <label class="flex items-center gap-2.5 cursor-pointer select-none text-[var(--text-secondary)]">
+            <input type="checkbox" id="schedNightSilent" class="accent-amber-400">
+            <span>晚安静默送达（Bark passive 模式，不响铃不吵醒）</span>
+          </label>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-white/[0.03] border border-[var(--border-subtle)] space-y-2">
+          <div class="flex items-center justify-between">
+            <label for="schedPauseUntil" class="font-mono text-[var(--text-muted)]">🫂 见面合体暂停提醒（含当日，留空则正常推送）</label>
+            <button id="schedClearPauseBtn" type="button" class="text-[10px] font-mono text-[var(--accent-gold)] hover:underline">清除暂停</button>
+          </div>
+          <input type="date" id="schedPauseUntil" class="app-input w-full rounded-xl px-3 py-2">
+          <label class="flex items-center gap-2 cursor-pointer select-none text-[11px] text-[var(--text-muted)]">
+            <input type="checkbox" id="schedApplyPauseBoth" checked class="accent-amber-400">
+            <span>暂停日期同时应用到小狗和小猪双方</span>
+          </label>
+        </div>
+
+        <!-- Live Copy Preview + Test Push -->
+        <div id="schedPreviewBox" class="p-3.5 rounded-2xl bg-white/[0.03] border border-[var(--border-subtle)]"></div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <button id="schedTestMorningBtn" type="button" class="touch-target px-3 py-2 rounded-xl text-[11px] font-mono border border-[var(--border-subtle)] hover:border-[var(--border-color)] bg-white/5 text-[var(--text-primary)] transition disabled:opacity-50">
+            🔔 试推早安到我手机
+          </button>
+          <button id="schedTestNightBtn" type="button" class="touch-target px-3 py-2 rounded-xl text-[11px] font-mono border border-[var(--border-subtle)] hover:border-[var(--border-color)] bg-white/5 text-[var(--text-primary)] transition disabled:opacity-50">
+            🌙 试推晚安到我手机
+          </button>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-3 pt-2">
+        <button id="cancelDailyScheduleBtn" type="button" class="touch-target px-4 py-2 rounded-xl text-xs font-mono text-[var(--text-muted)]">取消</button>
+        <button id="saveDailyScheduleBtn" type="button" class="touch-target px-5 py-2 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold">保存定时配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MANAGE SELF-DISCIPLINE TASKS MODAL -->
+  <div id="dailyTasksModal" class="fixed inset-0 z-[125] hidden bg-black/82 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card max-w-md w-full max-h-[88vh] overflow-y-auto p-6 rounded-3xl space-y-4" style="background: var(--modal-bg);">
+      <div class="flex justify-between items-center border-b border-[var(--border-subtle)] pb-3">
+        <div>
+          <h3 class="font-serif text-lg font-bold text-[var(--text-primary)]">管理我的实用自律打卡</h3>
+          <p class="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">最多保留 8 项 · 精简实用更容易坚持</p>
+        </div>
+        <button id="closeDailyTasksBtn" type="button" class="touch-target text-[var(--text-muted)] font-mono">✕</button>
+      </div>
+
+      <div id="dailyTasksModalList" class="space-y-2"></div>
+
+      <div class="pt-3 border-t border-[var(--border-subtle)] space-y-3 text-xs">
+        <div class="font-mono text-[var(--text-muted)]">新增一项打卡</div>
+        <div id="dailyTaskIconPicker" class="flex flex-wrap gap-1.5"></div>
+        <div class="flex gap-2">
+          <input type="text" id="dailyTaskTitleInput" maxlength="24" placeholder="例：背 30 个单词 / 拉伸 10 分钟" class="app-input flex-grow rounded-xl px-3 py-2 min-w-0">
+          <button id="addDailyTaskBtn" type="button" class="touch-target px-4 py-2 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold shrink-0">添加</button>
+        </div>
+      </div>
+
+      <div class="flex justify-end pt-1">
+        <button id="doneDailyTasksBtn" type="button" class="touch-target px-5 py-2 rounded-xl text-xs font-mono border border-[var(--border-color)] text-[var(--accent-gold)]">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- COMPOSE MORNING/NIGHT GREETING NOTE MODAL -->
+  <div id="dailyNoteModal" class="fixed inset-0 z-[125] hidden bg-black/82 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-card max-w-md w-full p-6 rounded-3xl space-y-4" style="background: var(--modal-bg);">
+      <div class="flex justify-between items-center border-b border-[var(--border-subtle)] pb-3">
+        <div>
+          <h3 class="font-serif text-lg font-bold text-[var(--text-primary)]">💌 投递一句早晚安纸条</h3>
+          <p id="dailyNoteRecipientLabel" class="text-[11px] font-mono text-[var(--accent-gold)] mt-0.5"></p>
+        </div>
+        <button id="closeDailyNoteBtn" type="button" class="touch-target text-[var(--text-muted)] font-mono">✕</button>
+      </div>
+
+      <div class="space-y-3.5 text-xs">
+        <div class="flex gap-2">
+          <button id="dailyNoteSlotMorning" type="button" class="flex-1 py-2 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold transition">🌅 放进早安罐</button>
+          <button id="dailyNoteSlotNight" type="button" class="flex-1 py-2 rounded-xl text-xs font-mono bg-white/5 text-[var(--text-secondary)] hover:bg-white/10 transition">🌙 放进晚安罐</button>
+        </div>
+
+        <div>
+          <label for="dailyNoteTargetDate" class="block font-mono text-[var(--text-muted)] mb-1">指定发送日期（可选，留空则按排队顺序发出）</label>
+          <input type="date" id="dailyNoteTargetDate" class="app-input w-full rounded-xl px-3 py-2">
+        </div>
+
+        <div>
+          <label for="dailyNoteContentInput" class="block font-mono text-[var(--text-muted)] mb-1">想对 TA 说的真心话（≤ 160 字）</label>
+          <textarea id="dailyNoteContentInput" rows="4" maxlength="160" placeholder="写一句到点想让对方收到的贴心话..." class="app-input w-full rounded-xl px-3 py-2.5 font-serif leading-relaxed"></textarea>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-3 pt-2">
+        <button id="cancelDailyNoteBtn" type="button" class="touch-target px-4 py-2 rounded-xl text-xs font-mono text-[var(--text-muted)]">取消</button>
+        <button id="saveDailyNoteBtn" type="button" class="touch-target px-5 py-2 rounded-xl text-xs font-mono bg-[var(--accent-gold)] text-black font-bold">放进纸条罐</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module" src="./js/modules/entrance.js?v=5"></script>
-  <script type="module" src="./js/app.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=6"></script>
 </body>
 </html>

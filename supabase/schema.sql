@@ -398,6 +398,94 @@ alter table public.couple_redemptions enable row level security;
 revoke all on table public.couple_redemptions from anon, authenticated;
 grant all on table public.couple_redemptions to service_role;
 
+-- =====================================================================
+-- 16. 双城日课 · 双人早晚安定时配置、实用自律打卡与纸条罐
+-- =====================================================================
+create table if not exists public.routine_schedules (
+  partner_id text primary key check (partner_id in ('beijing', 'lyg')),
+  morning_enabled boolean not null default true,
+  morning_time text not null default '09:00',
+  night_enabled boolean not null default true,
+  night_time text not null default '23:15',
+  include_weather boolean not null default true,
+  include_checkin_summary boolean not null default false,
+  night_silent boolean not null default false,
+  pause_until text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.routine_schedules enable row level security;
+revoke all on table public.routine_schedules from anon, authenticated;
+grant all on table public.routine_schedules to service_role;
+
+insert into public.routine_schedules (partner_id, morning_enabled, morning_time, night_enabled, night_time, include_weather, include_checkin_summary, night_silent)
+values
+  ('beijing', true, '09:00', true, '23:15', true, true, false),
+  ('lyg', true, '10:00', true, '00:00', true, false, false)
+on conflict (partner_id) do nothing;
+
+create table if not exists public.routine_tasks (
+  id text primary key,
+  partner_id text not null check (partner_id in ('beijing', 'lyg')),
+  icon text not null default '✅',
+  title text not null,
+  sort_order integer not null default 0,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+alter table public.routine_tasks enable row level security;
+revoke all on table public.routine_tasks from anon, authenticated;
+grant all on table public.routine_tasks to service_role;
+
+insert into public.routine_tasks (id, partner_id, icon, title, sort_order, active)
+values
+  ('rt_bj_breakfast', 'beijing', '🥐', '按时吃早饭', 1, true),
+  ('rt_bj_water', 'beijing', '💧', '喝够温水', 2, true),
+  ('rt_bj_study', 'beijing', '📚', '完成今日科研/学习任务', 3, true),
+  ('rt_bj_walk', 'beijing', '🏃', '离开工位活动/散步', 4, true),
+  ('rt_bj_sleep', 'beijing', '🌙', '不熬夜按时睡觉', 5, true),
+  ('rt_lyg_breakfast', 'lyg', '🥐', '按时吃早饭', 1, true),
+  ('rt_lyg_water', 'lyg', '💧', '喝够温水', 2, true),
+  ('rt_lyg_study', 'lyg', '📚', '完成今日学习/课题任务', 3, true),
+  ('rt_lyg_walk', 'lyg', '🏃', '出去活动/散散步', 4, true),
+  ('rt_lyg_sleep', 'lyg', '🌙', '不熬夜按时睡觉', 5, true)
+on conflict (id) do nothing;
+
+create table if not exists public.routine_logs (
+  id text primary key,
+  routine_date text not null,
+  partner_id text not null check (partner_id in ('beijing', 'lyg')),
+  completed_map jsonb not null default '{}'::jsonb,
+  daily_focus text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_routine_logs_date
+  on public.routine_logs (routine_date desc);
+
+alter table public.routine_logs enable row level security;
+revoke all on table public.routine_logs from anon, authenticated;
+grant all on table public.routine_logs to service_role;
+
+create table if not exists public.greeting_notes (
+  id text primary key,
+  from_partner text not null check (from_partner in ('beijing', 'lyg')),
+  to_partner text not null check (to_partner in ('beijing', 'lyg')),
+  slot text not null check (slot in ('morning', 'night')),
+  content text not null,
+  target_date text,
+  sent_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_greeting_notes_pending
+  on public.greeting_notes (to_partner, slot, sent_at);
+
+alter table public.greeting_notes enable row level security;
+revoke all on table public.greeting_notes from anon, authenticated;
+grant all on table public.greeting_notes to service_role;
+
 -- 可选（如需 5 分钟级更精准投递，可在 Supabase 启用 pg_cron + pg_net 后执行）：
 -- select cron.schedule(
 --   'two-city-scheduled-signals',

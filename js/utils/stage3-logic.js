@@ -168,7 +168,8 @@ export function computeCloudSyncFingerprint(state) {
       }
     },
     dailyQa: s.dailyQa || null,
-    shop: s.shop || null
+    shop: s.shop || null,
+    routine: s.routine || null
   });
 }
 
@@ -235,6 +236,16 @@ export function applyCloudSyncDraft(draft, data, { preserveOlder = false } = {})
   }
   if (data.shop && typeof data.shop === 'object') {
     draft.shop = data.shop;
+  }
+  if (data.routine && typeof data.routine === 'object') {
+    draft.routine = draft.routine || {};
+    if (data.routine.schedules) draft.routine.schedules = data.routine.schedules;
+    if (data.routine.tasks) draft.routine.tasks = data.routine.tasks;
+    if (data.routine.logs && typeof data.routine.logs === 'object') draft.routine.logs = data.routine.logs;
+    if (Array.isArray(data.routine.myNotes)) draft.routine.myNotes = data.routine.myNotes;
+    if (typeof data.routine.incomingPendingCount === 'number') {
+      draft.routine.incomingPendingCount = data.routine.incomingPendingCount;
+    }
   }
 }
 

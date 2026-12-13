@@ -21,6 +21,7 @@ import { initDoodleModule } from './modules/doodle.js';
 import { initSignalPresetsModal } from './modules/signal-presets-modal.js';
 import { initShortcutModal } from './modules/shortcut-modal.js';
 import { initDailyPlayModule } from './modules/daily-play.js';
+import { initDailyModule } from './modules/daily.js';
 import { initCapsulesModule } from './modules/capsules.js';
 import { initAssistantModule } from './modules/assistant.js';
 import { initScrollReveal } from './modules/effects.js';
@@ -126,6 +127,10 @@ function bootstrap() {
     onOpenReceipt: (target) => capsules.openReceiptModal(target),
     onOpenClaimModal: openClaim
   });
+  const daily = initDailyModule(store, cloud, {
+    requireIdentity: signals.requireIdentity,
+    onOpenClaimModal: openClaim
+  });
   const assistant = initAssistantModule(store, cloud, {
     requireIdentity: signals.requireIdentity
   });
@@ -146,6 +151,7 @@ function bootstrap() {
       capsules.render();
       gallery.render();
       mapCtrl.render();
+      daily.render();
     }
     if (status.authExpired && !lastAuthExpired) {
       showToast('身份凭证已过期或口令已更新，请重新认领身份', 'error');
@@ -166,6 +172,7 @@ function bootstrap() {
     dailyPlay.render();
     letters.render();
     capsules.render();
+    daily.render();
   });
 
   document.addEventListener('keydown', (e) => {
@@ -183,6 +190,7 @@ function bootstrap() {
     gallery.closeUploadModal();
     letters.closeDrawer();
     assistant.closeDrawer();
+    daily.closeModals();
   });
 
   // Auto-sync from Supabase cloud on load, on tab return, and adaptively while visible

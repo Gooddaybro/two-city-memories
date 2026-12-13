@@ -732,4 +732,39 @@ export class CloudBridge {
     }
     parser.flush();
   }
+
+  async pushRoutineSchedule(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/routine/schedule', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async pushRoutineTaskSave(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/routine/tasks', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async pushRoutineTaskDelete(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/routine/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async pushRoutineCheckin(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/routine/checkin', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async pushRoutineNoteCreate(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/routine/notes', { method: 'POST', body: JSON.stringify(payload) });
+  }
+
+  async pushRoutineNoteDelete(id) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request(`/routine/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async pushRoutineTestPush(payload) {
+    if (!this.isCloudConfigured() || !this.identity?.token) return { localOnly: true };
+    return this.#request('/routine/test-push', { method: 'POST', body: JSON.stringify(payload) });
+  }
 }

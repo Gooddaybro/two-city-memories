@@ -4,6 +4,7 @@ import {
   CITY_COORDS,
   DEFAULT_STATE
 } from '../data/defaults.js';
+import { normalizeHhmm } from './utils/daily-logic.js';
 import {
   normalizeSignalNote,
   normalizeUrgency,
@@ -421,6 +422,124 @@ function normalizeShop(input) {
   };
 }
 
+function normalizeRoutineSchedule(input, fallback) {
+  const src = isPlainObject(input) ? input : {};
+  const pauseRaw = typeof src.pauseUntil === 'string' ? src.pauseUntil.trim() : '';
+  return {
+    partnerId: fallback.partnerId,
+    morningEnabled: src.morningEnabled === undefined ? fallback.morningEnabled : Boolean(src.morningEnabled),
+    morningTime: normalizeHhmm(src.morningTime, fallback.morningTime),
+    nightEnabled: src.nightEnabled === undefined ? fallback.nightEnabled : Boolean(src.nightEnabled),
+    nightTime: normalizeHhmm(src.nightTime, fallback.nightTime),
+    includeWeather: src.includeWeather === undefined ? fallback.includeWeather : Boolean(src.includeWeather),
+    includeCheckinSummary:
+      fallback.partnerId === 'lyg'
+        ? false
+        : src.includeCheckinSummary === undefined
+          ? fallback.includeCheckinSummary
+          : Boolean(src.includeCheckinSummary),
+    nightSilent: src.nightSilent === undefined ? fallback.nightSilent : Boolean(src.nightSilent),
+    pauseUntil: /^\d{4}-\d{2}-\d{2}$/.test(pauseRaw) ? pauseRaw : null,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt.trim() : ''
+  };
+}
+
+function normalizeRoutineTask(item, partnerId, idx) {
+  const src = isPlainObject(item) ? item : {};
+  const title = typeof src.title === 'string' ? src.title.trim().slice(0, 32) : '';
+  return {
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : `rt_${partnerId}_${idx + 1}`,
+    partnerId: partnerId === 'lyg' ? 'lyg' : 'beijing',
+    icon: typeof src.icon === 'string' && src.icon.trim() ? src.icon.trim().slice(0, 8) : '✅',
+    title,
+    sortOrder: Number.isFinite(Number(src.sortOrder)) ? Number(src.sortOrder) : idx + 1,
+    active: src.active === undefined ? true : Boolean(src.active)
+  };
+}
+
+function normalizeRoutineLogs(input) {
+  const out = {};
+  if (!isPlainObject(input)) return out;
+  for (const [key, val] of Object.entries(input)) {
+    if (!isPlainObject(val)) continue;
+    const partnerId = val.partnerId === 'lyg' ? 'lyg' : 'beijing';
+    const routineDate = typeof val.routineDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.routineDate.trim())
+      ? val.routineDate.trim()
+      : String(key).split(':')[0] || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(routineDate)) continue;
+    const rawMap = isPlainObject(val.completedMap) ? val.completedMap : {};
+    const completedMap = {};
+    for (const [taskId, ts] of Object.entries(rawMap)) {
+      if (ts) completedMap[String(taskId)] = typeof ts === 'string' ? ts.slice(0, 16) : true;
+    }
+    out[`${routineDate}:${partnerId}`] = {
+      routineDate,
+      partnerId,
+      completedMap,
+      dailyFocus: typeof val.dailyFocus === 'string' ? val.dailyFocus.trim().slice(0, 60) : '',
+      updatedAt: typeof val.updatedAt === 'string' ? val.updatedAt.trim() : ''
+    };
+  }
+  return out;
+}
+
+function normalizeGreetingNote(item, idx) {
+  const src = isPlainObject(item) ? item : {};
+  const fromPartner = src.fromPartner === 'lyg' ? 'lyg' : 'beijing';
+  const toPartner = src.toPartner === 'beijing' || src.toPartner === 'lyg'
+    ? src.toPartner
+    : fromPartner === 'beijing'
+      ? 'lyg'
+      : 'beijing';
+  const targetRaw = typeof src.targetDate === 'string' ? src.targetDate.trim() : '';
+  return {
+    id: typeof src.id === 'string' && src.id.trim() ? src.id.trim() : `gn_${idx + 1}`,
+    fromPartner,
+    toPartner,
+    slot: src.slot === 'night' ? 'night' : 'morning',
+    content: typeof src.content === 'string' ? src.content.trim().slice(0, 160) : '',
+    targetDate: /^\d{4}-\d{2}-\d{2}$/.test(targetRaw) ? targetRaw : null,
+    sentAt: typeof src.sentAt === 'string' && src.sentAt.trim() ? src.sentAt.trim() : null,
+    createdAt:
+      typeof src.createdAt === 'string' && src.createdAt.trim()
+        ? src.createdAt.trim()
+        : new Date().toISOString()
+  };
+}
+
+function normalizeRoutine(input, fallback) {
+  const src = isPlainObject(input) ? input : {};
+  const schedSrc = isPlainObject(src.schedules) ? src.schedules : {};
+  const tasksSrc = isPlainObject(src.tasks) ? src.tasks : {};
+  return {
+    schedules: {
+      beijing: normalizeRoutineSchedule(schedSrc.beijing, fallback.schedules.beijing),
+      lyg: normalizeRoutineSchedule(schedSrc.lyg, fallback.schedules.lyg)
+    },
+    tasks: {
+      beijing: Array.isArray(tasksSrc.beijing)
+        ? tasksSrc.beijing
+            .map((t, idx) => normalizeRoutineTask(t, 'beijing', idx))
+            .filter((t) => t.title.length > 0)
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+        : deepClone(fallback.tasks.beijing),
+      lyg: Array.isArray(tasksSrc.lyg)
+        ? tasksSrc.lyg
+            .map((t, idx) => normalizeRoutineTask(t, 'lyg', idx))
+            .filter((t) => t.title.length > 0)
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+        : deepClone(fallback.tasks.lyg)
+    },
+    logs: normalizeRoutineLogs(src.logs),
+    myNotes: Array.isArray(src.myNotes)
+      ? src.myNotes.map(normalizeGreetingNote).filter((n) => n.content.length > 0)
+      : [],
+    incomingPendingCount: Number.isFinite(Number(src.incomingPendingCount))
+      ? Math.max(0, Number(src.incomingPendingCount))
+      : 0
+  };
+}
+
 export function createDefaultState() {
   return deepClone(DEFAULT_STATE);
 }
@@ -540,7 +659,8 @@ export function normalizeState(input) {
           .filter((p) => Boolean(p.path))
       : [],
     dailyQa: normalizeDailyQa(input.dailyQa),
-    shop: normalizeShop(input.shop)
+    shop: normalizeShop(input.shop),
+    routine: normalizeRoutine(input.routine, defaults.routine)
   };
 }
 
